@@ -407,7 +407,7 @@ variable "dev_vm_memory" {
 variable "dev_vm_disk_size" {
   description = "Root disk size (GiB)."
   type        = number
-  default     = 300
+  default     = 500
 }
 
 variable "dev_vm_ip" {
