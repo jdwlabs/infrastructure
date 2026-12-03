@@ -120,7 +120,7 @@ resource "proxmox_virtual_environment_vm" "dev_vm" {
   # user_data_file_id is ForceNew, and the snippet resource behind it replaces
   # on any byte change to source_raw.data — so editing the cloud-init template,
   # or merely checking it out with CRLF endings, destroys and rebuilds this VM
-  # and loses its 300G disk. This is the box the operator's own sessions run
+  # and loses its disk. This is the box the operator's own sessions run
   # on, which makes an unnoticed replacement in a routine plan the worst
   # failure mode in this file. Same guard, and the same ForceNew reasoning,
   # as the HAProxy VM — see the longer note there, including why replacing
