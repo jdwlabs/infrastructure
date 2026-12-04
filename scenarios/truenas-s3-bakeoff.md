@@ -578,10 +578,9 @@ $G layout assign -z dc1 -c 20G <node-id>
 $G layout show
 $G layout apply --version 1
 $G bucket create cnpg-litellm
-$G bucket allow --read --write --key platform-cnpg-litellm cnpg-litellm
-$G bucket info cnpg-litellm
-$G key info platform-cnpg-litellm
 ```
+
+The grant comes after the key exists, below.
 
 **`key create` prints the secret**, so it is run on its own, with the output
 going to a root-only file and never to the terminal:
@@ -597,9 +596,21 @@ sudo sh -c 'umask 077
   wc -c /root/ak.garage /root/sk.garage'
 ```
 
-Copy both out with `scp` (`sudo mv` them to the home directory first), then
-`sudo shred -u /root/garage-key.txt /root/ak.garage /root/sk.garage`. Do not run
-this inside an agent session. Then grant the bucket and read the result:
+Hand both files to the admin user so `scp` can read them, copy them to the
+workstation's `/dev/shm/s3k/`, then shred every copy on the NAS. Do not run
+this inside an agent session:
+
+```bash
+# NAS
+sudo install -m 600 -o truenas_admin /root/ak.garage /root/sk.garage ~/
+sudo shred -u /root/garage-key.txt /root/ak.garage /root/sk.garage
+# workstation
+scp -i ~/.ssh/id_ed25519_pve truenas_admin@192.168.1.205:'~/ak.garage ~/sk.garage' /dev/shm/s3k/
+# NAS
+shred -u ~/ak.garage ~/sk.garage
+```
+
+ Then grant the bucket and read the result:
 
 ```bash
 $G bucket allow --read --write --key platform-cnpg-litellm cnpg-litellm
@@ -773,9 +784,16 @@ Take a snapshot after a clean A-phase (a completed base backup and some WAL):
 
 ```bash
 sudo midclt call pool.snapshot.create '{"dataset":"storage/tenants/platform/s3/bakeoff-versity","name":"bakeoff-d1"}'      # Versity run
-# Garage run: stop the app first, then snapshot BOTH datasets together, then start it again.
+```
+
+Garage run: the app is stopped while BOTH datasets are snapshotted, and
+started again after:
+
+```bash
+sudo midclt call -j app.stop garage-bakeoff
 sudo midclt call pool.snapshot.create '{"dataset":"storage/tenants/platform/s3/bakeoff-garage","name":"bakeoff-d1"}'
 sudo midclt call pool.snapshot.create '{"dataset":"storage/tenants/platform/s3/bakeoff-garage-meta","name":"bakeoff-d1"}'
+sudo midclt call -j app.start garage-bakeoff
 ```
 
 Then simulate the loss: delete everything under the bucket's server prefix with
@@ -801,11 +819,13 @@ has no metadata for, so this is checked here, not assumed).
 **Garage (a whole-instance rollback):** objects are blocks plus a database, so
 one bucket cannot be copied back. Both datasets were snapshotted together with
 the app stopped, which is what makes the metadata database consistent. Stop the
-app, then roll **both** datasets back:
+app, roll **both** datasets back, then start it:
 
 ```bash
+sudo midclt call -j app.stop garage-bakeoff
 sudo zfs rollback -r storage/tenants/platform/s3/bakeoff-garage@bakeoff-d1
 sudo zfs rollback -r storage/tenants/platform/s3/bakeoff-garage-meta@bakeoff-d1
+sudo midclt call -j app.start garage-bakeoff
 ```
 
 (A ZFS snapshot of the metadata database taken while Garage runs can be
@@ -835,6 +855,12 @@ minutes, twice, these are unavailable: the MinIO Terraform state backend
 read-only until the NAS returns), `storage/proxmox`, `storage/backup`, and the
 `platform-backup` NFS share if #232 is applied. Check which workloads use them:
 `kubectl --context admin@core get pv -o custom-columns=N:.metadata.name,C:.spec.claimRef.name,SC:.spec.storageClassName | grep -i -E 'truenas|nfs|iscsi'`.
+The pass criteria below assume the LiteLLM database's own volumes are not on
+the NAS (on 2026-12-04 `platform-litellm-db-cluster-1` is on `longhorn`).
+Confirm it first:
+`kubectl --context admin@core -n ai-sre get pvc -o custom-columns=N:.metadata.name,SC:.spec.storageClassName | grep litellm-db`.
+If it shows a `truenas-*` class, the database stalls with the NAS and E2, E3
+and E5 cannot pass: stop and record that instead of running the test.
 Record, on the ticket: the maintenance window, the workloads that will see the
 outage, and the owner's go-ahead. Do not start without it. The unclean outage
 (E7) is power-off without syncing, and loses writes in flight on every
