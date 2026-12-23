@@ -343,9 +343,9 @@ live; the right-hand column is the workaround this section uses.
 
 ### Before you start
 
-- **Terraform itself.** `terraform/providers.tf` requires `>= 1.16.3`, and
-  devbox's system binary was `1.16.0` on 2026-10-02. Check `terraform version`
-  and have a new enough binary to hand before step 5, not during it.
+- **Terraform itself.** devbox's system binary has been older than the
+  repo requires before. Check `terraform version` against `required_version` in
+  `terraform/providers.tf` and have a new enough binary to hand before step 5, not during it.
 - **Remote state** lives on TrueNAS (`192.168.1.205:9000`), not on a Proxmox
   host, so it survives any single pve host. If TrueNAS is the thing that is
   down, nothing here can run.
