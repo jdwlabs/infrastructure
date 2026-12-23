@@ -36,7 +36,7 @@ Facts that the sources do not state, and that this runbook therefore verifies on
 the NAS instead of assuming, are marked **Verify** in the step. The ones that
 matter most:
 
-- Versity's exact flag and environment names (checked in 1.1 against `--help`).
+- Versity's exact flag and environment names (checked in 3.1 against `--help`).
 - Whether either server accepts the AWS SDK's default checksum headers (the
   plugin documents `AWS_REQUEST_CHECKSUM_CALCULATION=when_required` as the
   workaround; the staged `ObjectStore` already sets it). Test A settles it.
@@ -112,7 +112,7 @@ encryption.
 TrueNAS silently discards a custom app's host-path mount unless the path is a
 real dataset, and the app then starts against an anonymous volume and looks
 healthy (`scenarios/minio-tls-state-backend.md`, step 3). That is why every
-path here is a dataset, and why 2.3 and 3.2 check the mounts.
+path here is a dataset, and why 3.2 and 4.2 check the mounts.
 
 Create them in the UI (**Datasets** > the parent > **Add Dataset**, Encryption
 **Inherit**) or:
@@ -311,7 +311,7 @@ sudo sh -c '
   V="docker exec -e SSL_CERT_FILE=/tls/ca.crt $C versitygw admin --access $ROOT_ACCESS_KEY --secret $ROOT_SECRET_KEY --endpoint-url https://127.0.0.1:7070"
   $V create-user --access "$(cat /root/ak.versity)" --secret "$(cat /root/sk.versity)" --role user
   $V create-bucket --bucket cnpg-litellm --owner "$(cat /root/ak.versity)"
-  $V create-bucket --bucket cnpg-other           # owned by root; the negative test below
+  $V create-bucket --bucket cnpg-other --owner "$ROOT_ACCESS_KEY"           # owned by root; the negative test below
   shred -u /root/ak.versity /root/sk.versity'
 ```
 
@@ -428,7 +428,8 @@ done
 
 Apply it **before** installing either app (3.2, 4.2), so a port is never open to the LAN even briefly. Run it at boot: **System** > **Advanced** > **Init/Shutdown Scripts** > **Add**,
 Type `Command`, `sh /mnt/storage/tenants/platform/s3/bakeoff-tls/s3-firewall.sh`,
-When `Post Init`. Run it once now with `sudo sh <path>`; check that it exits 0.
+When `Post Init`, Timeout `330` (the default is 10 seconds, shorter than the
+script's own 300-second wait for Docker). Run it once now with `sudo sh <path>`; check that it exits 0.
 
 **Check:**
 
@@ -471,7 +472,9 @@ certificate.
 On the NAS, secrets generated straight into the file, never printed. SQLite is
 chosen over LMDB because the Garage documentation warns LMDB is prone to
 corruption after an unclean shutdown, and this NAS has unexplained reboots;
-Test E checks it.
+Test E checks it. `s3_region` is `us-east-1` because Garage rejects requests
+signed for any other region than its own, and that is what the AWS SDKs sign for
+when none is set; the staged `ObjectStore` sets none.
 
 ```bash
 sudo sh -c '
@@ -491,7 +494,7 @@ rpc_public_addr = "127.0.0.1:3901"
 rpc_secret = "$(openssl rand -hex 32)"
 
 [s3_api]
-s3_region = "garage"
+s3_region = "us-east-1"
 api_bind_addr = "0.0.0.0:3900"
 
 [admin]
@@ -626,8 +629,7 @@ Garage has no bucket policies. Access is per key and per bucket, which is the
 same effect: `key info` must list `cnpg-litellm` and no other bucket.
 
 **Check:** repeat the probe from 3.3 against `https://192.168.1.205:3910` with
-the Garage key (`kubectl ... create secret s3-probe-garage ...`). Needs
-`AWS_DEFAULT_REGION=garage`. Create a second bucket with `$G bucket create cnpg-other` (no grant to the
+the Garage key (`kubectl ... create secret s3-probe-garage ...`). Create a second bucket with `$G bucket create cnpg-other` (no grant to the
 tenant key) and confirm `AccessDenied` for the tenant key on it, with the same
 eight probe commands as 3.3. **Pass:** same bar as Versity.
 
@@ -649,7 +651,7 @@ Garage image has no shell. Expected `cluster_healthy 1`, `cluster_available 1`,
 **Undo:** `$G bucket delete --yes cnpg-litellm` (after emptying it),
 `$G key delete --yes platform-cnpg-litellm`, `$G bucket delete --yes cnpg-other`;
 or delete the app and clear the two Garage datasets. Also
-`kubectl -n ai-sre delete pod/s3-probe secret/s3-probe`.
+`kubectl -n ai-sre delete pod/s3-probe secret/s3-probe secret/s3-probe-garage`.
 
 ### 4.4 Firewall
 
@@ -674,7 +676,8 @@ vault kv put -mount=kv cnpg-litellm-s3 ACCESS_KEY_ID=@/dev/shm/s3k/ak.versity AC
 ```
 
 (`.garage` files for the second run.) **Check:** `vault kv get -mount=kv
--field=ACCESS_KEY_ID cnpg-litellm-s3 | tr -d '\n' | wc -c` prints `20` and the same for `ACCESS_SECRET_KEY` prints `40` (never print them). Then `shred -u /dev/shm/s3k/*`. The
+-field=ACCESS_KEY_ID cnpg-litellm-s3 | tr -d '\n' | wc -c` prints `20` and the same for `ACCESS_SECRET_KEY` prints `40` (`26` and `64` for Garage; never print them). Then shred only the pair just stored,
+`shred -u /dev/shm/s3k/*.versity`: the `.garage` files are still needed for the second run. The
 ExternalSecret refreshes hourly; force it with
 `kubectl -n ai-sre annotate externalsecret platform-litellm-db-cluster-barman-s3 force-sync=$(date +%s) --overwrite`.
 **Undo:** `vault kv metadata delete -mount=kv cnpg-litellm-s3`.
@@ -737,7 +740,7 @@ Verified by WAL archive, base backup and a restore into a throwaway cluster.
 | A2 | WAL archive: run `SELECT pg_switch_wal()` ten times, 10 s apart, plus normal traffic for 30 minutes | `cnpg_pg_stat_archiver_failed_count` unchanged; `seconds_since_last_archival` stays under 330 (archive_timeout is 5 minutes); `cnpg_collector_pg_wal_archive_status{value="ready"}` returns to 0; `CNPGWALArchiveFailing` and `CNPGWALArchiveBacklog` silent |
 | A3 | The object store shows the data: `aws s3 ls --recursive s3://cnpg-litellm/` from the probe | `base/` and `wals/` prefixes under `platform-litellm-db-cluster/` with the expected object counts (one base backup, one WAL object per switch) |
 | A4 | Base backup visible to the cluster | `kubectl -n ai-sre get cluster platform-litellm-db-cluster -o jsonpath='{.status.firstRecoverabilityPoint}'` is set; `CNPGNoBaseBackup` has resolved |
-| A5 | Restore, full: `kubectl -n ai-sre create job --from=cronjob/litellm-db-restore-test t-a5` | the job succeeds (throwaway cluster Ready, `app` holds rows) |
+| A5 | Restore, full: `kubectl -n ai-sre create job --from=cronjob/litellm-db-restore-test litellm-db-restore-test-a5` (`CNPGRestoreTestSlow` matches on that name; use a new suffix for each rerun) | the job succeeds (throwaway cluster Ready, `app` holds rows) |
 | A6 | Restore, point in time: insert `bakeoff_marker` rows at T1 and T2 about 10 minutes apart, `SELECT pg_switch_wal()` after each; recover with `recoveryTarget.targetTime` between them (RESTORE.md, "Point-in-time restore") | the restored cluster has the T1 row and not the T2 row |
 
 **Fail** on any of A1 to A6, after one retry with the two checksum environment
@@ -751,7 +754,7 @@ carry it.
 | Measure | How | Pass |
 |---|---|---|
 | B1 time to Ready | in A5/A6, the job log line `restore to Ready took Ns`, and the `CNPGRestoreTestSlow` rule | at most 10 minutes for the LiteLLM database |
-| B2 raw read throughput | upload then download a 2 GiB random file with `aws s3 cp` from the probe pod (use the pod on a node that is not on the NAS's switch port if you can); record MiB/s each way | record |
+| B2 raw read throughput | upload then download a 2 GiB random file with `aws s3 cp` from the probe pod (use the pod on a node that is not on the NAS's switch port if you can); record MiB/s each way, then delete the file | record |
 | B3 prd projection | Size input: the uncompressed size of prd's databases, `kubectl -n database exec <prd primary> -c postgres -- psql -U postgres -Atc "select pg_size_pretty(sum(pg_database_size(datname))) from pg_database"` (about 5 GB on 2026-11-30; a worst case, since the base backup is gzip-compressed). Projected restore minutes = (size in MiB / B2 download MiB/s) / 60 + 5 for WAL replay | at most 60 minutes passes; record whether it is also within 45, the planning figure inside the 30 to 60 target. Over 60 fails |
 
 The faster server scores higher; both passing is a tie, decided by C to E.
@@ -759,9 +762,11 @@ The faster server scores higher; both passing is a tie, decided by C to E.
 ### Test C: per-tenant quota enforcement
 
 The tenant limit is the dataset quota (20G on the bake-off datasets, 2T
-for the real platform tenant). Shrink it so the test is quick:
+for the real platform tenant). Shrink it so the test is quick. ZFS refuses a quota below what the dataset already uses, so if `used`
+is over 1 GiB, set the quota to `used` plus 2 GiB instead:
 
 ```bash
+zfs get -o name,value used storage/tenants/platform/s3/bakeoff-versity
 sudo midclt call pool.dataset.update storage/tenants/platform/s3/bakeoff-versity '{"quota":2147483648}'   # 2 GiB; bakeoff-garage for Garage
 ```
 
@@ -798,6 +803,13 @@ sudo midclt call pool.snapshot.create '{"dataset":"storage/tenants/platform/s3/b
 sudo midclt call -j app.start garage-bakeoff
 ```
 
+**Stop unless the snapshot is there** (one row for Versity, two for Garage); the
+next step deletes the live copy of these backups:
+
+```bash
+zfs list -t snapshot -o name,used,creation -r storage/tenants/platform/s3 | grep bakeoff-d1
+```
+
 Then simulate the loss: delete everything under the bucket's server prefix with
 `aws s3 rm --recursive s3://cnpg-litellm/platform-litellm-db-cluster/` from the
 probe. `CNPGWALArchiveFailing` is not expected (new segments upload fine); the
@@ -823,9 +835,11 @@ one bucket cannot be copied back. Both datasets were snapshotted together with
 the app stopped, which is what makes the metadata database consistent. Stop the
 app, roll **both** datasets back, then start it. `-r` also destroys every newer
 snapshot of these two datasets, including the scheduled `tenants-*` ones; no
-other dataset is touched:
+other dataset is touched. List them first, and roll back only if losing
+everything created after `bakeoff-d1` is acceptable:
 
 ```bash
+zfs list -t snapshot -o name,creation -s creation storage/tenants/platform/s3/bakeoff-garage storage/tenants/platform/s3/bakeoff-garage-meta
 sudo midclt call -j app.stop garage-bakeoff
 sudo zfs rollback -r storage/tenants/platform/s3/bakeoff-garage@bakeoff-d1
 sudo zfs rollback -r storage/tenants/platform/s3/bakeoff-garage-meta@bakeoff-d1
@@ -926,7 +940,7 @@ Not part of this runbook's changes; each is its own PR and run.
 
 1. Remove the loser: **Apps** > delete the app, `zfs destroy` its datasets
    (empty them first), and drop its entry from the firewall script.
-2. Drop `bakeoff_marker`, the `s3-probe` pod and secret, and the
+2. Drop `bakeoff_marker`, the `s3-probe` pod and its secrets, and the
    `cnpg-litellm-s3` Vault entry if the winner will use a fresh key.
 3. Move the winner from the `bakeoff-*` datasets to the permanent layout under
    `storage/tenants/platform/s3` with a dedicated certificate (the shared MinIO
@@ -944,6 +958,6 @@ Not part of this runbook's changes; each is its own PR and run.
 
 In order: set `backups.enabled: false` in the platform repo and let ArgoCD
 sync; remove the Init/Shutdown firewall entry and run the 3.5 undo; delete both
-apps; delete the `s3-probe` pod and secret; delete the Vault entry; destroy the
+apps; delete the `s3-probe` pod and its secrets; delete the Vault entry; destroy the
 five `bakeoff-*` datasets (1 Undo). The tenant datasets from #232 are not
 touched.
