@@ -605,7 +605,8 @@ this inside an agent session:
 sudo install -m 600 -o truenas_admin /root/ak.garage /root/sk.garage ~/
 sudo shred -u /root/garage-key.txt /root/ak.garage /root/sk.garage
 # workstation
-scp -i ~/.ssh/id_ed25519_pve truenas_admin@192.168.1.205:'~/ak.garage ~/sk.garage' /dev/shm/s3k/
+scp -i ~/.ssh/id_ed25519_pve truenas_admin@192.168.1.205:ak.garage truenas_admin@192.168.1.205:sk.garage /dev/shm/s3k/
+wc -c /dev/shm/s3k/ak.garage /dev/shm/s3k/sk.garage   # both non-empty before the NAS copies are shredded
 # NAS
 shred -u ~/ak.garage ~/sk.garage
 ```
@@ -634,11 +635,12 @@ eight probe commands as 3.3. **Pass:** same bar as Versity.
 $G bucket list
 sudo sh -c 'T=$(sed -n "s/^metrics_token = \"\(.*\)\"/\1/p" /mnt/storage/tenants/platform/s3/bakeoff-garage-meta/garage.toml)
   printf "Authorization: Bearer %s\n" "$T" > /dev/shm/h && chmod 600 /dev/shm/h
-  docker run --rm --network container:$(docker ps -q --filter name=garage-bakeoff-garage) -v /dev/shm/h:/h:ro curlimages/curl -s -H @/h http://127.0.0.1:3903/metrics | grep -E "^(cluster_healthy|cluster_available|block_resync_errored_blocks)"
+  docker run --rm --user 0 --network container:$(docker ps -q --filter name=garage-bakeoff-garage) -v /dev/shm/h:/h:ro curlimages/curl -s -H @/h http://127.0.0.1:3903/metrics | grep -E "^(cluster_healthy|cluster_available|block_resync_errored_blocks)"
   shred -u /dev/shm/h'
 ```
 
-The token goes through a header file, not a command line. **Verify:**
+The token goes through a header file, not a command line. `--user 0` is needed
+because the image runs as an unprivileged user and the file is root-only. **Verify:**
 `curlimages/curl` is a convenience image for a one-shot call (pin the tag you
 pull); any HTTP client that can join the Garage container's network does. The
 Garage image has no shell. Expected `cluster_healthy 1`, `cluster_available 1`,
@@ -819,7 +821,9 @@ has no metadata for, so this is checked here, not assumed).
 **Garage (a whole-instance rollback):** objects are blocks plus a database, so
 one bucket cannot be copied back. Both datasets were snapshotted together with
 the app stopped, which is what makes the metadata database consistent. Stop the
-app, roll **both** datasets back, then start it:
+app, roll **both** datasets back, then start it. `-r` also destroys every newer
+snapshot of these two datasets, including the scheduled `tenants-*` ones; no
+other dataset is touched:
 
 ```bash
 sudo midclt call -j app.stop garage-bakeoff
