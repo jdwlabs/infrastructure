@@ -397,15 +397,14 @@ the load balancer too.
 5. Shut down guests in this order: vllm-inference, the drained worker,
    haproxy-1, devbox. GPU passthrough goes first since it can't migrate and has
    nothing left to lose by going first. The worker goes **before haproxy-1**
-   because Talos cordons and drains through the cluster API, and shutting
-   haproxy-1 down drops the API endpoint at `.199`.
+   so that `kubectl` still works through `.199` while you shut it down.
    ```
    ssh root@pve5 'qm shutdown 500'
 
    NODE_IP=$(kubectl get node talos-lx0-6a4 \
      -o jsonpath='{.status.addresses[?(@.type=="InternalIP")].address}')
    talosctl -e 192.168.1.241 -n "${NODE_IP:?}" shutdown --timeout 10m
-   ssh root@pve5 'qm status 304'            # wait for "status: stopped"
+   ssh root@pve5 'qm status 304'            # repeat until "status: stopped"
    ```
    Expect it to take over five minutes. Talos drains again as it shuts down,
    retries the evictions the PodDisruptionBudgets block for five minutes, then
@@ -419,8 +418,10 @@ the load balancer too.
    talosconfig first (`talosctl config merge <file>`; `docs/secrets.md` says
    where the file comes from).
 
-   **Fallback:** if `talosctl` cannot reach the node, or `qm status 304` still
-   says `running` 10 minutes after the command was issued, hard-stop it. The
+   **Fallback:** if `talosctl` fails to connect before the shutdown starts,
+   retry with another control plane as the endpoint (`-e 192.168.1.98` or
+   `-e 192.168.1.125`). If none connects, or `qm status 304` still says
+   `running` 10 minutes after the command was issued, hard-stop it. The
    node is drained and its databases are already stopped, so this costs little:
    ```
    ssh root@pve5 'qm stop 304'
