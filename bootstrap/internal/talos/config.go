@@ -68,6 +68,9 @@ type templateData struct {
 	// a patch that sets the new documents is unknown to a node below 1.14.
 	UnattendedInstall  bool
 	MultidocKubernetes bool
+	// MultidocEtcd is separate because etcd moved to its own document a
+	// release after the Kubernetes components did.
+	MultidocEtcd bool
 }
 
 // versionContract parses cfg's Talos version the way `talosctl gen config`
@@ -320,6 +323,7 @@ func (nc *NodeConfig) renderRolePatch(spec *types.NodeSpec) ([]byte, error) {
 		ClusterName:             nc.cfg.ClusterName,
 		UnattendedInstall:       contract.UnattendedInstallConfig(),
 		MultidocKubernetes:      contract.MultidocKubernetesConfigSupported(),
+		MultidocEtcd:            contract.EtcdMultidocConfig(),
 	}
 
 	clusterDir := filepath.Join("clusters", nc.cfg.ClusterName)

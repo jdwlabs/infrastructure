@@ -44,6 +44,7 @@ machine:
       - name: nvme_tcp
       - name: vfio_pci
       - name: zfs
+{{- if not .MultidocEtcd }}
 cluster:
   etcd:
     extraArgs:
@@ -128,6 +129,21 @@ cluster:
   # would cascade to everything the GitOps release owns inside it — pass
   # --manifests-no-prune until the inventory has caught up.
   allowSchedulingOnControlPlanes: false
+{{- end }}
+{{- end }}
+{{- if .MultidocEtcd }}
+---
+# Same settings as the cluster.etcd block above, which 1.15 rejects in favour of
+# this document. The two must stay in step.
+apiVersion: v1alpha1
+kind: EtcdMemberConfig
+extraArgs:
+  quota-backend-bytes: "4294967296"
+  auto-compaction-mode: periodic
+  auto-compaction-retention: "1"
+  heartbeat-interval: "500"
+  election-timeout: "5000"
+  listen-metrics-urls: http://0.0.0.0:2381
 {{- end }}
 ---
 # virtio_net leaves tx-checksum-ip-generic enabled on flannel's VXLAN link, so
