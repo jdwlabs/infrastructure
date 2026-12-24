@@ -14,7 +14,7 @@ var servablePipelines = map[string]bool{"text-generation": true, "image-text-to-
 // Tags that mark a model built to drive a screen. "computer-use" is left out
 // because general vision-language models list it as one capability among many.
 var screenAgentTags = []string{
-	"gui-agent", "mobile-agent", "web-agent", "computer-use-agent", "computer-use agent", "phone-use agent",
+	"gui-agent", "gui-agents", "gui agent", "gui agents", "mobile-agent", "web-agent", "computer-use-agent", "computer-use agent", "phone-use agent",
 }
 
 // screenAgentTag returns what marks a repo as a screen-control agent, or "".
@@ -50,7 +50,8 @@ func PreFilter(it hub.ListItem, cfg Config, hasToken bool) (license, reason stri
 	case !servablePipelines[pt]:
 		return "", "pipeline_tag " + pt
 	}
-	if tag := screenAgentTag(it.Tags); tag != "" {
+	// Driving a screen needs vision; text-only repos use "web-agent" for other things.
+	if tag := screenAgentTag(it.Tags); tag != "" && pt == "image-text-to-text" {
 		return "", fmt.Sprintf("screen-control agent (tagged %s)", tag)
 	}
 

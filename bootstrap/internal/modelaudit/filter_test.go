@@ -75,6 +75,10 @@ func TestPreFilterScreenControlAgents(t *testing.T) {
 		"microsoft/Sico-GUI-9B":   {sico, "screen-control agent (tagged gui-agent)"},
 		"microsoft/Fara1.5-9B":    {[]string{"computer-use", "web-agent", "agent"}, "screen-control agent (tagged web-agent)"},
 		"Hcompany/Holo4-27B":      {[]string{"multimodal", "computer-use", "agent"}, "screen-control agent (tagged computer-use, agent)"},
+		"tencent/UI-Mate-9B":      {[]string{"computer-use-agent"}, "screen-control agent (tagged computer-use-agent)"},
+		"Org/Phone-VL":            {[]string{"phone-use agent"}, "screen-control agent (tagged phone-use agent)"},
+		"Org/Desktop-VL":          {[]string{"computer-use agent"}, "screen-control agent (tagged computer-use agent)"},
+		"Hcompany/Holo2-4B":       {[]string{"gui agents"}, "screen-control agent (tagged gui agents)"},
 	}
 	allowed := map[string][]string{
 		"Qwen/Qwen3.5-9B":                      {"image-text-to-text", "conversational"},
@@ -96,6 +100,11 @@ func TestPreFilterScreenControlAgents(t *testing.T) {
 			assert.Empty(t, reason)
 		})
 	}
+}
+
+func TestPreFilterKeepsTextOnlyWebAgentRepos(t *testing.T) {
+	_, reason := PreFilter(item(func(i *hub.ListItem) { i.Tags = []string{"web-agent"} }), testConfig(t), false)
+	assert.Empty(t, reason)
 }
 
 func TestInstructionTunedAcceptsAnyOneSignal(t *testing.T) {
