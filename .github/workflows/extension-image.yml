@@ -1,7 +1,7 @@
 name: Extension Image
 
 # Builds the forked iscsi-tools system extension and the custom Talos
-# installer that carries it. Pull requests build and verify only; a main push
+# installer that carries it. Pull requests build both and publish neither; a main push
 # (or manual dispatch) additionally publishes both images, because the imager
 # can only consume extension images from a registry — there is no local-OCI
 # input — so the installer can never be assembled from an unpushed extension.
@@ -135,6 +135,22 @@ jobs:
         if: github.event_name != 'pull_request' && steps.guard.outputs.extension == 'absent'
         run: docker push "$EXTENSION_IMAGE:$EXTENSION_TAG"
 
+      # The imager only reads extensions from a registry. Pull requests use a
+      # throwaway one on the runner, so the installer build is exercised before
+      # merge without publishing anything.
+      - name: Stage extension in a local registry
+        if: github.event_name == 'pull_request'
+        run: |
+          docker run -d --name registry -p 127.0.0.1:5000:5000 registry:2
+          for _ in $(seq 1 20); do curl -fsS http://localhost:5000/v2/ >/dev/null 2>&1 && break; sleep 1; done
+          docker tag "$EXTENSION_IMAGE:$EXTENSION_TAG" "localhost:5000/iscsi-tools:$EXTENSION_TAG"
+          docker push "localhost:5000/iscsi-tools:$EXTENSION_TAG"
+          echo "EXTENSION_SOURCE=localhost:5000/iscsi-tools" >> "$GITHUB_ENV"
+
+      - name: Set up crane
+        if: github.event_name == 'pull_request' || steps.guard.outputs.installer == 'absent'
+        uses: imjasonh/setup-crane@v0.7
+
       # The installer is what `talosctl upgrade --image` consumes. Built with
       # the same imager version as the Talos release so the UKI, kernel and
       # base installer all match, for the nocloud platform these VMs boot
@@ -143,22 +159,22 @@ jobs:
       # is mounted read-only so the imager can pull the extension even while
       # the GHCR package is private.
       - name: Build installer image
-        if: github.event_name != 'pull_request' && steps.guard.outputs.installer == 'absent'
+        if: github.event_name == 'pull_request' || steps.guard.outputs.installer == 'absent'
         run: |
-          ext_digest=$(docker manifest inspect -v "$EXTENSION_IMAGE:$EXTENSION_TAG" | python3 -c "import json,sys; d=json.load(sys.stdin); print(d['Descriptor']['digest'])")
-          mkdir -p _out
-          docker run --rm -v "$PWD/_out:/out" \
+          # Docker may push the extension as an index with an attestation
+          # beside the image, so resolve the amd64 image itself.
+          source="${EXTENSION_SOURCE:-$EXTENSION_IMAGE}"
+          ext_digest=$(crane digest --platform linux/amd64 "$source:$EXTENSION_TAG")
+          mkdir -p _out ~/.docker
+          [ -f ~/.docker/config.json ] || echo '{}' > ~/.docker/config.json
+          docker run --rm --network host -v "$PWD/_out:/out" \
             -v "$HOME/.docker/config.json:/root/.docker/config.json:ro" \
             "ghcr.io/siderolabs/imager:$TALOS_VERSION" installer \
             --arch amd64 \
             --platform nocloud \
-            --system-extension-image "$EXTENSION_IMAGE@$ext_digest" \
+            --system-extension-image "$source@$ext_digest" \
             --system-extension-image "$QEMU_GUEST_AGENT_IMAGE"
           test -f _out/installer-amd64.tar
-
-      - name: Set up crane
-        if: github.event_name != 'pull_request' && steps.guard.outputs.installer == 'absent'
-        uses: imjasonh/setup-crane@v0.7
 
       - name: Push installer image
         if: github.event_name != 'pull_request' && steps.guard.outputs.installer == 'absent'
