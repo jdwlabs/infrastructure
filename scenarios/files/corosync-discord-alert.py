@@ -96,8 +96,8 @@ class Alerts:
             state.setdefault(name, {})
         state.setdefault("members", "")
         # A restart must not count the time it was stopped as time spent down:
-        # the matching "is up" line may still be waiting to be replayed.
-        for entry in state["down"].values():
+        # the matching "is up" or opposite line may still be waiting to be replayed.
+        for entry in [*state["down"].values(), *state["pending"].values()]:
             entry["since"] = time.time()
 
     def window(self, kind):
@@ -294,6 +294,8 @@ class Outbox:
                 and len(items[-1]["content"]) + len(content) < MAX_CONTENT
             ):
                 items[-1]["content"] += "\n" + content
+                # Expiry follows the newest line, which states the current state.
+                items[-1]["at"] = now
             else:
                 items.append({"content": content[:MAX_CONTENT], "at": now})
             while len(items) > MAX_OUTBOX:
