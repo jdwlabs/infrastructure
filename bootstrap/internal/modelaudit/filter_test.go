@@ -61,6 +61,43 @@ func TestPreFilter(t *testing.T) {
 	}
 }
 
+// Tag lists are trimmed from the Hugging Face model API.
+func TestPreFilterScreenControlAgents(t *testing.T) {
+	cfg := testConfig(t)
+	sico := []string{"image-text-to-text", "gui-agent", "mobile-agent", "android", "computer-use", "agent", "conversational"}
+	rejected := map[string]struct {
+		tags   []string
+		reason string
+	}{
+		"microsoft/Sico-GUI-0.8B": {sico, "screen-control agent (tagged gui-agent)"},
+		"microsoft/Sico-GUI-2B":   {sico, "screen-control agent (tagged gui-agent)"},
+		"microsoft/Sico-GUI-4B":   {sico, "screen-control agent (tagged gui-agent)"},
+		"microsoft/Sico-GUI-9B":   {sico, "screen-control agent (tagged gui-agent)"},
+		"microsoft/Fara1.5-9B":    {[]string{"computer-use", "web-agent", "agent"}, "screen-control agent (tagged web-agent)"},
+		"Hcompany/Holo4-27B":      {[]string{"multimodal", "computer-use", "agent"}, "screen-control agent (tagged computer-use, agent)"},
+	}
+	allowed := map[string][]string{
+		"Qwen/Qwen3.5-9B":                      {"image-text-to-text", "conversational"},
+		"microsoft/Phi-4-reasoning-vision-15B": {"multimodal", "vision-language", "ocr", "gui-grounding", "computer-use"},
+		"Org/Tool-Agent-Instruct":              {"agent", "conversational"},
+	}
+	vlm := func(id string, tags []string) hub.ListItem {
+		return item(func(i *hub.ListItem) { i.ID, i.PipelineTag, i.Tags = id, "image-text-to-text", tags })
+	}
+	for id, c := range rejected {
+		t.Run(id, func(t *testing.T) {
+			_, reason := PreFilter(vlm(id, c.tags), cfg, false)
+			assert.Equal(t, c.reason, reason)
+		})
+	}
+	for id, tags := range allowed {
+		t.Run(id, func(t *testing.T) {
+			_, reason := PreFilter(vlm(id, tags), cfg, false)
+			assert.Empty(t, reason)
+		})
+	}
+}
+
 func TestInstructionTunedAcceptsAnyOneSignal(t *testing.T) {
 	var bare hub.ModelInfo
 	withTemplate := hub.ModelInfo{}

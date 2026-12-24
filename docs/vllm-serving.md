@@ -775,6 +775,11 @@ It does:
   after allow-listed ones;
 - reject, with a named reason, anything that fails any of these checks:
   - `pipeline_tag` must be `text-generation` or `image-text-to-text`;
+  - it must not be a screen-control agent, judged by its tags: `gui-agent`,
+    `mobile-agent`, `web-agent`, `computer-use-agent`, `computer-use agent`,
+    `phone-use agent`, or both `computer-use` and `agent`. A general
+    vision-language model tagged only `computer-use` passes, as does an
+    agent that carries none of these tags;
   - the licence must be allowed;
   - a gated repo needs `HF_TOKEN`;
   - the repo must not be the incumbent or already on a `model-audit`
