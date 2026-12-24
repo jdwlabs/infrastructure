@@ -501,15 +501,22 @@ unused, no OOM kills.
 
 **Start threshold: 26 GiB available on pve5 with devbox stopped.** That is
 20 GiB for devbox, plus 3.5 GiB for the fall from the 11.8 GiB reading to the
-16-day low, plus a 2 GiB floor for the host, rounded up. It does not cover KSM
-losing most of its saving.
+16-day low, plus a 2 GiB floor for the host, rounded up. It leaves about
+2.5 GiB for KSM shrinking, so losing a quarter of its 10.3 GiB saving uses that
+up. On a day as tight as the lows above, the check fails: stopping devbox frees
+at most 16 GiB.
 
 **Preconditions.** Stop if any is not met.
 
-- The dotfiles per-agent memory-limit PR is merged.
+- The dotfiles per-agent memory-limit PR
+  ([jdwillmsen/dotfiles#245](https://github.com/jdwillmsen/dotfiles/pull/245))
+  is merged.
 - A quiet time is agreed: devbox goes down and every session on it ends.
 - All work on devbox is committed and pushed.
-- You are on devbox2, in an up-to-date `main` checkout, with devbox running.
+- You are on devbox2, in an up-to-date `main` checkout with the tfvars
+  decrypted again from it, and `terraform init` succeeds.
+- There is time to do steps 2 to 5 in one sitting. After step 2, any stop and
+  start of devbox uses 20 GiB without the memory check.
 
 **Steps**, from devbox2:
 
@@ -525,8 +532,11 @@ losing most of its saving.
    value, means the vaulted tfvars set `dev_vm_memory` and override the
    default: fix that first. Anything else, including a snippet replacement,
    means stop (`terraform/README.md`).
-2. Apply. It must warn that a reboot is required and leave devbox running:
+2. Apply, only while devbox is running. If it is stopped, the provider starts
+   it at 20 GiB with no memory check. The apply must warn that a reboot is
+   required and leave devbox running:
    ```sh
+   ssh root@pve5 'qm status 111'                  # must say "status: running"
    terraform apply tfplan
    ssh root@pve5 'qm pending 111 | grep memory'   # cur 16384, new 20480
    ```
@@ -535,6 +545,8 @@ losing most of its saving.
    ssh root@pve5 'qm shutdown 111 --timeout 180'
    ssh root@pve5 'qm status 111'
    ```
+   If the shutdown times out, the guest is hung. `qm stop 111` powers it off;
+   that is unclean, so use it only when a second shutdown also fails.
 4. Immediately before starting it, check free memory:
    ```sh
    ssh root@pve5 'awk "/^MemAvailable:/ {printf \"%.1f GiB\\n\", \$2/1048576}" /proc/meminfo'
@@ -567,6 +579,9 @@ ssh root@pve5 'qm shutdown 111 --timeout 180'
 ssh root@pve5 'qm status 111'                  # wait for "status: stopped"
 ssh root@pve5 'qm start 111'
 ```
+
+Skip the shutdown if devbox is already stopped. If the shutdown times out
+twice, use `qm stop 111` (an unclean power-off).
 
 Then merge a PR that sets the `dev_vm_memory` default back to 16384, keeping
 `reboot_after_update = false`, so Terraform agrees. Do not apply `dev_vm`
