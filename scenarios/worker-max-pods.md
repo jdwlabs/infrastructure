@@ -11,8 +11,9 @@ than a few weeks old.
 
 worker-01 goes first: it has no game server on it, so a kubelet that fails to
 come back is found where players are not. It does hold the single-instance
-non-prod and LiteLLM databases, which is why each node is verified before the
-next one is touched.
+non-prod and LiteLLM databases, one of the three production Postgres instances
+(check that it is not the primary), one of the three Vault pods, and Tempo,
+which is why each node is verified before the next one is touched.
 
 ## What changes
 
@@ -94,7 +95,7 @@ done
 
 This form is for a node whose config is still v1alpha1 (`.machine.kubelet`),
 which every node on Talos 1.13 is. A config regenerated at `talos_version` 1.14
-uses a `KubeletConfig` document instead; the repo patch renders either.
+or later uses a `KubeletConfig` document instead; the repo patch renders either.
 
 ## Apply, one node at a time
 
@@ -146,18 +147,36 @@ kubectl get pods -A -o wide --field-selector status.podIP=$ip
 
 Count the node's pods first. The rollback restarts the kubelet, which admits
 every pod again, oldest first, and marks each one past the limit `Failed`
-(`OutOfpods`). Above 110 pods that stops the newest ones, so get the count to
-110 or less before going on:
+(`OutOfpods`). Above 110 pods that stops the newest ones:
 
 ```bash
 kubectl get pods -A --field-selector spec.nodeName=$NODE -o json |
   jq '[.items[]|select(.status.phase|IN("Succeeded","Failed")|not)]|length'
 ```
 
-Then the same command with 110, again without a reboot:
+At 110 or less, go straight to the patch below. Above 110, get the count down
+first. Until the patch is applied the node still accepts up to 200 pods, so
+deleted pods can come straight back unless it is cordoned and another node can
+take them:
+
+```bash
+kubectl uncordon <the other large worker>   # if it is still cordoned from a drain
+kubectl cordon $NODE
+# Evict one workload at a time, then count again. Leave game servers and
+# databases alone. A pod that stays Pending has no room elsewhere: stop there.
+kubectl drain $NODE --ignore-daemonsets --delete-emptydir-data \
+  --pod-selector=<label>=<value> --dry-run=server
+```
+
+`drain` ignores `--namespace` and matches the label in every namespace, so check
+that the dry run lists only the pods you meant. Then repeat it without
+`--dry-run=server`. This needs a working kubelet on the node.
+
+Then the same command as before with 110, again without a reboot:
 
 ```bash
 $T patch machineconfig --patch @/tmp/maxpods-110.yaml --mode=no-reboot
+kubectl uncordon $NODE                      # if you cordoned it
 ```
 
 Revert the repo patch as well, or the next config apply raises the limit again.
