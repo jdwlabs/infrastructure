@@ -109,16 +109,16 @@ not when the third is missed:
      grep 'talosctl-linux-amd64$'
    ```
 
-2. The two base images. This prints the reference and digest each must carry:
+2. The four extension images. This prints the reference and digest each must carry:
 
    ```bash
    curl -fsSL "https://factory.talos.dev/version/$V/extensions/official" |
-     jq -r '.[] | select(.name == "siderolabs/iscsi-tools" or .name == "siderolabs/qemu-guest-agent") | "\(.ref) \(.digest)"'
+     jq -r '.[] | select(.name | IN("siderolabs/iscsi-tools", "siderolabs/qemu-guest-agent", "siderolabs/util-linux-tools", "siderolabs/zfs")) | "\(.ref) \(.digest)"'
    ```
 
-   `qemu-guest-agent` goes into `QEMU_GUEST_AGENT_IMAGE` (tag and digest) in
-   `.github/workflows/extension-image.yml`, `iscsi-tools` into the `FROM` line
-   of `extensions/iscsi-tools/Dockerfile`.
+   `iscsi-tools` goes into the `FROM` line of
+   `extensions/iscsi-tools/Dockerfile`, the other three (tag and digest) into
+   `STOCK_EXTENSION_IMAGES` in `.github/workflows/extension-image.yml`.
 3. If the `iscsi-tools` digest changed, also bump the extension version: in
    `EXTENSION_TAG`, in the workflow step that greps for it, and in
    `extensions/iscsi-tools/manifest.yaml`. The publish job never
@@ -170,10 +170,13 @@ The tracked example's `installer_image` names 1.15, so check what the live
 tfvars holds before letting anything take the image from it, and do not let
 talosctl pick one: its default is not guaranteed to carry the extensions.
 
-**Do not upgrade a node to the forked `ghcr.io/jdwlabs/talos-installer`**,
-including `v1.14.9-iscsi.1`. It carries only `iscsi-tools` and
-`qemu-guest-agent`; the nodes also run `util-linux-tools`, which Longhorn
-needs, and `zfs`, which both role patches load. Compare the extension list
+**Do not use the forked `ghcr.io/jdwlabs/talos-installer` for the first two
+steps.** Its tags below `v1.15.0-iscsi.1`, including `v1.14.9-iscsi.1`, carry
+only `iscsi-tools` and `qemu-guest-agent`. The nodes also run
+`util-linux-tools`, which Longhorn needs, and `zfs`, which both role patches
+load, and an upgrade to those tags would remove them. `v1.15.0-iscsi.1` carries
+all four, but no node has booted it yet, so its first use needs a canary worker.
+Whichever installer a step uses, compare the extension list
 before and after each node:
 
 ```bash
