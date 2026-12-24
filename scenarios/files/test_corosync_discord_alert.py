@@ -341,6 +341,25 @@ class ProcessTest(unittest.TestCase):
         self.assertNotIn("SECRET", self.logs.read_text())
         self.assertNotIn("SECRET", (self.dir / "state.json").read_text())
 
+    def test_unwritable_state_keeps_alerting_without_repeats(self):
+        # A directory in the way of the temporary file fails every save, even as root.
+        blocker = self.dir / "state.json.tmp"
+        blocker.mkdir()
+        process = self.start()
+        self.wait_for("watching corosync")
+        self.write(LEFT)
+        self.wait_for("node 5 LEFT")
+        time.sleep(1.5)
+        self.write(JOINED)
+        self.wait_for("node 5 JOINED")
+        time.sleep(1.5)
+        self.assertIsNone(process.poll(), self.logs.read_text())
+        self.assertEqual(len(self.hook.posts), 3, self.hook.posts)
+        self.assertEqual(self.logs.read_text().count("cannot save state"), 1)
+        blocker.rmdir()
+        self.stop(process)
+        self.assertIn("cursor", json.loads((self.dir / "state.json").read_text()))
+
     def test_stopping_the_whole_group_keeps_the_cursor(self):
         # systemd stops the unit by signalling journalctl and the script alike.
         (self.dir / "state.json").write_text(
