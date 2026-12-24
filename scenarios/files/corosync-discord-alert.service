@@ -1,0 +1,43 @@
+[Unit]
+Description=Post corosync membership, quorum and link-down events to Discord
+Documentation=https://github.com/jdwlabs/infrastructure/blob/main/scenarios/corosync-discord-alert.md
+# No dependency on corosync or pve-cluster: this has to keep running, and keep
+# delivering, while either of them is failing or the host has lost quorum.
+After=network.target
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/bin/python3 -I /usr/local/sbin/corosync-discord-alert
+# The URL file stays 0600 root; systemd hands the service a private copy.
+LoadCredential=webhook-url:/etc/corosync-discord-alert/webhook-url
+StateDirectory=corosync-discord-alert
+Restart=always
+RestartSec=10
+
+DynamicUser=yes
+SupplementaryGroups=systemd-journal
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+UMask=0077
+MemoryMax=256M
+TasksMax=32
+
+[Install]
+WantedBy=multi-user.target
