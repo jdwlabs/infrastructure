@@ -19,7 +19,7 @@
       "matchDepNames": ["siderolabs/talos"],
       "groupName": "talos",
       "prBodyNotes": [
-        "Renovate moves the version pins only; these values travel with the Talos version and must be re-derived in this PR before merging. (1) The talosctl sha256 in .github/workflows/bootstrap.yml: take it from the release's sha256sum.txt, or the bootstrap job fails its checksum step. (2) In .github/workflows/extension-image.yml, QEMU_GUEST_AGENT_IMAGE and the FROM digest in extensions/iscsi-tools/Dockerfile (iscsi-tools): re-derive both from the Image Factory for the new TALOS_VERSION; the extension build fails while they disagree. INSTALLER_TAG is bumped to v<new>-iscsi.1 by Renovate; if the extension sources changed too, bump EXTENSION_TAG and the -iscsi.N suffix by hand. See docs/talos-upgrade.md."
+        "Renovate moves the version pins only; these values travel with the Talos version and must be re-derived in this PR before merging. (1) The talosctl sha256 in .github/workflows/bootstrap.yml: take it from the release's sha256sum.txt, or the bootstrap job fails its checksum step. (2) In .github/workflows/extension-image.yml, every STOCK_EXTENSION_IMAGES entry and the FROM digest in extensions/iscsi-tools/Dockerfile (iscsi-tools): re-derive them all from the Image Factory for the new TALOS_VERSION; the extension build fails while they disagree. INSTALLER_TAG is bumped to v<new>-iscsi.1 by Renovate; if the extension sources changed too, bump EXTENSION_TAG and the -iscsi.N suffix by hand. See docs/talos-upgrade.md."
       ]
     },
     {
