@@ -20,7 +20,7 @@
 # different Talos version's build most of the time. Moving TALOS_VERSION
 # means re-deriving this digest; the workflow fails the build when the two
 # disagree and prints the value to paste.
-FROM ghcr.io/siderolabs/iscsi-tools:v0.2.0@sha256:584e1d106e424d3e17ddd43bddf892b386748f10d11a9fd024a358f0d42c0a2e
+FROM ghcr.io/siderolabs/iscsi-tools:v0.2.0@sha256:5c887effab3457700938b66b4de1ebd89f1c5025f20fd3a07b095d2994eec0fa
 
 COPY manifest.yaml /manifest.yaml
 COPY iscsid.yaml /rootfs/usr/local/etc/containers/iscsid.yaml

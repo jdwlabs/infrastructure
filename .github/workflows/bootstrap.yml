@@ -97,7 +97,7 @@ jobs:
           sudo install -m 0755 age/age age/age-keygen /usr/local/bin/
 
           curl -fsSL "https://github.com/siderolabs/talos/releases/download/${TALOS_VERSION}/talosctl-linux-amd64" -o talosctl
-          echo "08a909d44f01b9e808734cef4d06c8968b98c4518af2a26f98bcbd21c7e112f8  talosctl" | sha256sum -c -
+          echo "609de34d0484df86edd70c75b6718e5de7260f11ca7b55cd68bc629d8fccd8da  talosctl" | sha256sum -c -
           sudo install -m 0755 talosctl /usr/local/bin/talosctl
 
       # Runs on a cache hit too, so a restored cache is proven executable
