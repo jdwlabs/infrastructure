@@ -394,22 +394,43 @@ the load balancer too.
    The full reasoning, and why eviction cannot be made to work here, is in
    the platform repo's `docs/OPERATIONS.md` under "Draining a node that
    hosts a single-instance CNPG cluster".
-5. Shut down guests, GPU-passthrough first since it can't migrate and has
-   nothing left to lose by going first, then haproxy-1, then devbox, then the
-   drained worker. Shutting haproxy-1 down drops the cluster API endpoint at
-   `.199`, so from here until pve5 is back, `kubectl` needs
-   `--server=https://192.168.1.241:6443` (`scenarios/proxmox-host-dark.md`,
-   "Before you start"). Note the worker takes `qm stop`, not `qm shutdown`:
-   Talos does not act on an ACPI powerdown request and the graceful call just
-   returns `VM quit/powerdown failed`. `talosctl shutdown` would be the clean
-   route, but the talosconfig on devbox is empty, so there is no authenticated
-   client to issue it. By this point the node is drained and its databases
-   are already stopped, so the hard stop costs nothing:
+5. Shut down guests in this order: vllm-inference, the drained worker,
+   haproxy-1, devbox. GPU passthrough goes first since it can't migrate and has
+   nothing left to lose by going first. The worker goes **before haproxy-1**
+   because Talos cordons and drains through the cluster API, and shutting
+   haproxy-1 down drops the API endpoint at `.199`.
    ```
    ssh root@pve5 'qm shutdown 500'
+
+   NODE_IP=$(kubectl get node talos-lx0-6a4 \
+     -o jsonpath='{.status.addresses[?(@.type=="InternalIP")].address}')
+   talosctl -e 192.168.1.241 -n "${NODE_IP:?}" shutdown --timeout 10m
+   ssh root@pve5 'qm status 304'            # wait for "status: stopped"
+   ```
+   Expect it to take over five minutes. Talos drains again as it shuts down,
+   retries the evictions the PodDisruptionBudgets block for five minutes, then
+   carries on.
+
+   Always pass `-n`. `talops` can write every node into the context's default
+   node list, and a `shutdown` without `-n` would then take all of them down.
+
+   `talosctl` needs the `core` context in `~/.talos/config`. devbox2, where
+   this runbook is driven from, has it. On a machine without it, merge the
+   talosconfig first (`talosctl config merge <file>`; `docs/secrets.md` says
+   where the file comes from).
+
+   **Fallback:** if `talosctl` cannot reach the node, or `qm status 304` still
+   says `running` 10 minutes after the command was issued, hard-stop it. The
+   node is drained and its databases are already stopped, so this costs little:
+   ```
+   ssh root@pve5 'qm stop 304'
+   ```
+   Then shut down the other two guests. From here until pve5 is back, `kubectl`
+   needs `--server=https://192.168.1.241:6443`
+   (`scenarios/proxmox-host-dark.md`, "Before you start").
+   ```
    ssh root@pve5 'qm shutdown 110'
    ssh root@pve5 'qm shutdown 111'
-   ssh root@pve5 'qm stop 304'
    ```
 6. Reboot pve5 — **unless** you are here to recover a wedged GPU, in which
    case a warm reboot will not clear it and you need a cold power cycle
