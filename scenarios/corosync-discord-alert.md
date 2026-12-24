@@ -32,6 +32,9 @@ is counted in the next message that gets through. If the state file cannot be
 written (a full disk), the service logs `cannot save state` and keeps alerting
 from memory; a restart before it can save again may repeat or miss messages.
 
+There is no link recovery post: `(still down)` is not followed up when the link
+comes back. Check `corosync-cfgtool -s` for the current state.
+
 What it cannot do: a host that is off or cut off says nothing until it is
 back, so rely on its peers' messages for that. If all hosts or the site's
 internet are down, messages arrive late or not at all.
@@ -168,9 +171,15 @@ noting the unposted `LEFT`. Attach the message text and times as evidence.
 ```bash
 systemctl disable --now corosync-discord-alert
 rm /etc/systemd/system/corosync-discord-alert.service /usr/local/sbin/corosync-discord-alert
+rm -rf /etc/systemd/system/corosync-discord-alert.service.d    # `systemctl edit` drop-ins
+rm -f /root/corosync-discord-alert.{py,service}
 rm -rf /etc/corosync-discord-alert /var/lib/private/corosync-discord-alert /var/lib/corosync-discord-alert
 systemctl daemon-reload
 ```
+
+This removes the host's copy of the URL, but the webhook itself stays live. After
+the last host, also delete the webhook in Discord and
+`kv/pve-hosts/discord-webhook` in Vault.
 
 ## Changing the script
 
