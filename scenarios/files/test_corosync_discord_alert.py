@@ -93,6 +93,33 @@ class AlertsTest(unittest.TestCase):
         self.assertIsNone(self.after(60))
         self.assertIn("4 events, 3 suppressed", self.after(600))
 
+    def run_timeline(self, events, until=3600):
+        messages = []
+        for second in range(until):
+            if second in events:
+                self.feed(events[second])
+            messages.append(self.after(1))
+        return [m for m in messages if m]
+
+    def test_last_quorum_message_states_the_current_quorum(self):
+        sent = self.run_timeline(
+            {0: LOST, 20: REGAINED, 60: LOST, 80: REGAINED, 100: LOST}
+        )
+        self.assertIn("LOST QUORUM: 2 events", sent[-1])
+        self.assertNotIn("has quorum", sent[-1])
+
+    def test_last_membership_message_states_the_current_membership(self):
+        sent = self.run_timeline(
+            {0: LEFT, 20: JOINED, 60: LEFT, 80: JOINED, 100: LEFT}
+        )
+        self.assertIn("node 5 LEFT", sent[-1])
+        self.assertNotIn("JOINED the", sent[-1])
+
+    def test_flapping_faster_than_settle_still_posts(self):
+        events = {s: LOST if s % 4 == 0 else REGAINED for s in range(0, 60, 2)}
+        sent = self.run_timeline(events, until=30)
+        self.assertTrue(sent)
+
     def test_single_recovered_blip_is_not_posted(self):
         self.feed(DOWN, NOLINKS, UP)
         self.assertIsNone(self.after(60))

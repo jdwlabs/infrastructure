@@ -31,6 +31,19 @@ LINK_DOWN = re.compile(r"host: (\d+) link: (\d+) is down")
 LINK_UP = re.compile(r"host: (\d+) link: (\d+) is up")
 NO_LINKS = re.compile(r"host: (\d+) has no active links")
 
+OPPOSITE = {
+    "joined": "left",
+    "left": "joined",
+    "quorum-lost": "quorum-regained",
+    "quorum-regained": "quorum-lost",
+}
+UNPOSTED = {
+    "joined": "JOINED",
+    "left": "LEFT",
+    "quorum-lost": "quorum loss",
+    "quorum-regained": "quorum regain",
+}
+
 
 def log(text):
     print(text, file=sys.stderr, flush=True)
@@ -111,7 +124,18 @@ class Alerts:
 
     def add(self, kind, node, stamp, now):
         key = kind + " " + node
+        # Windows are per direction, so an unposted opposite event could be
+        # posted after this one and leave the channel stating the wrong state.
+        stale = None
+        if kind in OPPOSITE:
+            stale = self.state["pending"].pop(OPPOSITE[kind] + " " + node, None)
         item = self.entry(key, stamp, now)
+        if stale:
+            item["n"] += stale.get("undone", 0)
+            item["undone"] = item.get("undone", 0) + stale["n"]
+            item["first"] = min(item["first"], stale["first"])
+            # Inherited so that flapping faster than the settle time still posts.
+            item["since"] = min(item["since"], stale["since"])
         item["n"] += 1
         item["last"] = stamp
         if kind == "link-down" and not item["due"]:
@@ -190,7 +214,11 @@ class Alerts:
                 count, count - 1, clock(item["first"]), clock(item["last"])
             )
         else:
-            text += " at " + clock(item["first"])
+            text += " at " + clock(item["last"])
+        if item.get("undone"):
+            text += " (also {} unposted {})".format(
+                item["undone"], UNPOSTED[OPPOSITE[kind]]
+            )
         if kind == "link-down" and any(
             name.split("/")[0] == node for name in self.state["down"]
         ):
