@@ -288,6 +288,11 @@ regenerate before any future `apply-config` to a worker.
 
 ### iSCSI rollout plan (node-by-node)
 
+> **Blocked: do not run this plan.** The forked installer carries only
+> `iscsi-tools` and `qemu-guest-agent`. The nodes also run `util-linux-tools`
+> and `zfs`, which an upgrade to it would remove. Rebuild the fork with all four
+> first.
+
 Preconditions:
 
 - The `Extension Image` workflow has published both images (it runs on the
@@ -316,8 +321,8 @@ Preconditions:
 - Control-plane nodes are deliberately out of scope. They attach no iSCSI
   volumes — `/var/lib/iscsi/nodes` does not exist on any of them — and they
   stay on the Image Factory installer. Running workers on the forked installer
-  and control planes on the factory one is fine: same Talos version, same
-  extension set, one baked config file of difference.
+  and control planes on the factory one is fine once the fork carries the same
+  extensions: same Talos version, one baked config file of difference.
 
 Order: canary worker first and fully verified, then the remaining workers one
 at a time.

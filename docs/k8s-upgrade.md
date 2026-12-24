@@ -12,20 +12,18 @@ operation from a Talos OS upgrade (see [talos-upgrade.md](talos-upgrade.md))
 with its own gates; the two are deliberately decoupled so only one variable
 moves at a time. For system design see [ARCHITECTURE.md](ARCHITECTURE.md).
 
-## Current state (verified 2026-08-05)
+## Current state (verified 2026-12-24)
 
-- **Live cluster**: `kubectl version` reports server `v1.35.1` on all nodes.
-- **Live Talos OS**: `v1.13.4` (the tracked pin has moved to `v1.15.0` per
-  [talos-upgrade.md](talos-upgrade.md), but that OS upgrade has not run yet —
-  read the live value with `talosctl version`, not the tracked pin, before
-  relying on either number).
-- **Target**: `v1.36.3` — the latest published Kubernetes 1.36 patch
-  (released 2026-07-23) and inside Talos 1.13's supported range.
-  [Talos 1.13's support matrix](https://docs.siderolabs.com/talos/v1.13/getting-started/support-matrix)
-  covers Kubernetes 1.31–1.36 for every point release in that line, so 1.36.3
-  is valid against the live `v1.13.4` even though `v1.13.4` itself bundles
-  `v1.36.1` by default — Talos does not require running its bundled default,
-  only a version inside the supported minor range.
+- **Live cluster**: `kubectl version` reports server `v1.36.3`, and all 8 nodes
+  report kubelet `v1.36.3`. The 1.35 → 1.36 hop this runbook was written for is
+  done; its version numbers below are kept as the worked example.
+- **Live Talos OS**: `v1.13.4` (the tracked pin has moved to `v1.15.0`, but that
+  OS upgrade has not run yet; see
+  [talos-upgrade.md](talos-upgrade.md#path-from-113-to-115)).
+- **Next hop**: the tracked pin is past the live version. Talos 1.13 supports
+  Kubernetes up to 1.36
+  ([support matrix](https://docs.siderolabs.com/talos/v1.13/getting-started/support-matrix)),
+  so 1.37 needs the Talos upgrade first, and its own deprecation check.
 
 ## Where the target version comes from
 
@@ -43,22 +41,21 @@ by design:
 > runbook from a Talos OS upgrade... Like the Talos PRs, a Kubernetes PR is a
 > prompt, not an auto-rollout.
 
-**The tracked pin has already moved.** `terraform/terraform.tfvars.example`
-and all 14 `scenarios/scaling_tests/*.tfvars` fixtures now pin `v1.37.1`,
-past the `v1.36.3` hop below. That hop is chosen from the live `v1.35.1` and
-is deliberately not the tracked pin: the tracked pin says what new builds
-target, this runbook says what the live cluster moves to next.
+**The tracked pin runs ahead of the live cluster.**
+`terraform/terraform.tfvars.example` and the `scenarios/scaling_tests/*.tfvars`
+fixtures pin `v1.37.1`: the tracked pin says what new builds target, this
+runbook says what the live cluster moves to next.
 
 **The live `terraform/terraform.tfvars` and `clusters/core/nodes/*.yaml`
-machine configs are still `v1.35.1` and deliberately untouched.** They are
-untracked and move operationally, the same split
+machine configs move only after an upgrade.** They are untracked and move
+operationally, the same split
 [talos-upgrade.md](talos-upgrade.md#where-the-target-version-comes-from)
 uses for the Talos OS pin. Updating them before the upgrade actually runs
 would let a `talops reconcile` regenerate and push new
 apiserver/scheduler/controller-manager/kube-proxy/kubelet images through
 `talosctl apply-config` — bypassing `upgrade-k8s`'s coordinated, one-stage-
-at-a-time rollout entirely. Update them **after** a successful upgrade, as
-the last step below, so the tracked pin and the live cluster agree again.
+at-a-time rollout entirely. Update them as the last step below, so the tracked
+pin and the live cluster agree again.
 
 ## Deprecation check: Kubernetes 1.35 → 1.36
 
@@ -87,8 +84,9 @@ plane static pods and every kubelet in place, it does not reboot the node or
 touch the VXLAN/flannel link, so the DHCP-lease-flip and offload-recreation
 failure modes in [talos-upgrade.md](talos-upgrade.md) do not apply here.
 
-1. **Re-verify the live version** — `kubectl version` still reports
-   `v1.35.1` server-side, and `talosctl version` on each control plane still
+1. **Re-verify the live version** — `kubectl version` reports the server
+   version the hop starts from (`v1.35.1` for the 1.35 → 1.36 hop), and
+   `talosctl version` on each control plane still
    reports `v1.13.4` (or whatever the live OS version is at execution time —
    re-derive live, do not trust this document).
 2. **Version range legal.** Confirm the live Talos version's support matrix
@@ -169,10 +167,11 @@ which keys a prune would delete, which raw `talosctl` does not do.
 ## Unverified — confirm before relying on these
 
 - **No previous Kubernetes upgrade of this cluster is recorded in the
-  repo.** This is a first run. Treat it as a rehearsal the same way
+  repo.** The cluster has moved to 1.36, but how the hop was run and what it
+  showed is not written down, so this text has not been reviewed against a real
+  run. Treat the next one as a rehearsal the same way
   [talos-upgrade.md](talos-upgrade.md#unverified--confirm-before-relying-on-these)
-  treats the first Talos OS upgrade: nothing here has been executed
-  end-to-end and reviewed against a real run.
+  treats the first Talos OS upgrade.
 - **Static-pod restart disruption during the control-plane stage.** This
   runbook assumes `upgrade-k8s` restarting apiserver/controller-
   manager/scheduler in place is non-disruptive to a healthy 3-member etcd

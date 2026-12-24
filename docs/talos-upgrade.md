@@ -67,9 +67,8 @@ These pins move together and must agree before any node is touched:
 Renovate moves every version pin above (tfvars, the example, the scaling
 fixtures, `TALOS_VERSION` in both workflows, and `INSTALLER_TAG`, which keeps
 its `-iscsi.<n>` suffix) in a single PR so the target moves atomically. It
-cannot re-derive the values that travel with the version, so the PR note lists
-them as manual edits in the same PR: the talosctl sha256 in `bootstrap.yml`,
-and the two base-image digests in the extension workflow and its Dockerfile.
+cannot re-derive the values that travel with the version;
+[add them by hand](#values-renovate-cannot-update).
 `renovate.json` states the intent explicitly:
 
 > All Talos pins (tfvars, tfvars.example, scaling-test fixtures, CI talosctl
@@ -83,8 +82,9 @@ while the live nodes run `v1.13.4` — that gap is normal and expected between
 the pin bump and the human rollout. Read the *live*
 value from the hydrated `terraform/terraform.tfvars`, not the example.
 
-The installer image is an Image Factory reference carrying a schematic ID,
-e.g. the scaling-test fixtures use
+The live nodes run an Image Factory installer, a reference carrying a schematic
+ID, which the scaling-test fixtures also use (the tracked example names the
+forked installer instead; see [Path from 1.13 to 1.15](#path-from-113-to-115)):
 `factory.talos.dev/nocloud-installer/b553b4a25d76e938fd7a9aaa7f887c06ea4ef75275e64f4630e6f8f739cf07df:v1.15.0`.
 Across a patch upgrade **only the tag moves** — the schematic ID stays the
 same, as recorded in the v1.12.13 → v1.13.4 bump (commit `576baff`):
@@ -95,6 +95,35 @@ same, as recorded in the v1.12.13 → v1.13.4 bump (commit `576baff`):
 If a proposed upgrade also changes the schematic ID (new system extension,
 new kernel args), that is a different, larger change — treat it as a
 schematic migration, not a version bump, and diff the schematic first.
+
+### Values Renovate cannot update
+
+Edit these on the Renovate branch before merging, with `V` set to the new
+version (for example `v1.15.0`). CI fails while the first two are stale, but
+not when the third is missed:
+
+1. The talosctl sha256 in the install step of `.github/workflows/bootstrap.yml`:
+
+   ```bash
+   curl -fsSL "https://github.com/siderolabs/talos/releases/download/$V/sha256sum.txt" |
+     grep 'talosctl-linux-amd64$'
+   ```
+
+2. The two base images. This prints the reference and digest each must carry:
+
+   ```bash
+   curl -fsSL "https://factory.talos.dev/version/$V/extensions/official" |
+     jq -r '.[] | select(.name == "siderolabs/iscsi-tools" or .name == "siderolabs/qemu-guest-agent") | "\(.ref) \(.digest)"'
+   ```
+
+   `qemu-guest-agent` goes into `QEMU_GUEST_AGENT_IMAGE` (tag and digest) in
+   `.github/workflows/extension-image.yml`, `iscsi-tools` into the `FROM` line
+   of `extensions/iscsi-tools/Dockerfile`.
+3. If the `iscsi-tools` digest changed, also bump the extension version: in
+   `EXTENSION_TAG`, in the workflow step that greps for it, and in
+   `extensions/iscsi-tools/manifest.yaml`. The publish job never
+   overwrites a tag, so without the bump the new installer is assembled from the
+   previously published extension.
 
 ### Config schema follows `talos_version`
 
@@ -118,6 +147,38 @@ A worker config generated at 1.15 also turns on
 `machine.features.trustdCheckExtKeyUsage`, and such a worker cannot refresh its
 Talos API certificate from an older trustd, so every control plane must run 1.15
 before any worker is given a 1.15 config.
+
+## Path from 1.13 to 1.15
+
+Upstream tests upgrades only between adjacent minor releases and recommends the
+latest patch of each one in between, so the live `v1.13.4` nodes do not go
+straight to the pinned 1.15 target. Each step keeps the schematic the nodes run
+today and moves only the tag. Finish every node and the post-checks before
+starting the next step:
+
+1. `v1.13.14`
+2. `v1.14.9`
+3. `v1.15.0`
+
+Name the installer on every node at every step, with that step's tag:
+
+```bash
+talosctl -n <ip> upgrade --image factory.talos.dev/nocloud-installer/b553b4a25d76e938fd7a9aaa7f887c06ea4ef75275e64f4630e6f8f739cf07df:<step-version>
+```
+
+The tracked example's `installer_image` names 1.15, so check what the live
+tfvars holds before letting anything take the image from it, and do not let
+talosctl pick one: its default is not guaranteed to carry the extensions.
+
+**Do not upgrade a node to the forked `ghcr.io/jdwlabs/talos-installer`**,
+including `v1.14.9-iscsi.1`. It carries only `iscsi-tools` and
+`qemu-guest-agent`; the nodes also run `util-linux-tools`, which Longhorn
+needs, and `zfs`, which both role patches load. Compare the extension list
+before and after each node:
+
+```bash
+talosctl -n <ip> get extensions
+```
 
 ## Preconditions — hard gates, all must pass
 
@@ -159,6 +220,7 @@ before any worker is given a 1.15 config.
    kubectl get nodes -o wide
    talosctl -n <ip> version
    talosctl -n <ip> get ethernetstatus flannel.1 -o yaml
+   talosctl -n <ip> get extensions
    ```
 
 ## Sequence — control planes first, one node at a time
@@ -280,6 +342,11 @@ Any failure aborts the whole run, names the node and suggests
 `UPGRADE-NODE` per node, and `UPGRADE-END` with `status=success` or
 `status=failed`.
 
+An installer whose tag carries a suffix, such as the forked
+`v1.14.9-iscsi.1`, never matches step 1 or step 5: the node reports `v1.14.9`,
+so the first node upgrades and the run then fails on the timeout, leaving a
+worker cordoned.
+
 It does **not** run the CP memory gate, the VXLAN offload re-check, the
 cross-node TCP verification or the soak. Run it one node at a time with
 `--nodes` and do those checks by hand between nodes; a run without
@@ -391,8 +458,8 @@ earlier draft of this section said. Talos 1.13 records every applied bootstrap
 manifest in `kube-system/talos-bootstrap-manifests-inventory` and prunes
 entries missing from the desired set by default. The reason orphans have
 survived here is narrower: the manifest sync runs on `talosctl upgrade-k8s`,
-which has not been run on this cluster since either removal. The inventory is
-correspondingly stale — 46 days old, still listing the `kube-system`
+which had not run on this cluster after either removal when this was written.
+The inventory was correspondingly stale — 46 days old, still listing the `kube-system`
 metrics-server objects deleted by hand after `ace8290`.
 
 Whether that prune would in fact delete a removed entry's objects is
@@ -469,6 +536,7 @@ Ordered cheapest to most invasive.
 - `kubectl get nodes -o wide` — all 8 nodes Ready, all on the new
   `KERNEL-VERSION` / `CONTAINER-RUNTIME`, none `SchedulingDisabled`.
 - `talosctl -n <all-ips> version` — every node reports the target tag.
+- `talosctl -n <all-ips> get extensions` — the same extensions as the baseline.
 - `talosctl -n <cp-ips> etcd status` — 3/3, one leader, no alarms.
 - `talosctl health` — cluster-level check across CPs and workers.
 - `talosctl -n <all-ips> get ethernetstatus flannel.1` — all five offload
