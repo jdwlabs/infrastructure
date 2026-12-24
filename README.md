@@ -6,18 +6,60 @@
 
 Proxmox infrastructure for jdwlabs: Terraform for the VMs, and `talops` to provision the Talos cluster and operate the hosts outside it.
 
+## Architecture
+
+```mermaid
+flowchart TD
+    tf["terraform/ VM definitions"]
+    talops["bootstrap/ talops (Go CLI)"]
+    proxmox["Proxmox VE hosts"]
+    vms["VMs: control plane, workers, HAProxy, GPU, dev"]
+    talos["Talos Kubernetes cluster"]
+    haproxy["HAProxy load balancer"]
+    vllm["vLLM GPU host"]
+    state["Remote state: S3-compatible object storage"]
+    vault["SOPS + age vault committed to git"]
+    platform["jdwlabs/platform and tenant deployment repos"]
+
+    tf --> proxmox
+    proxmox --> vms
+    talops --> tf
+    talops --> vms
+    talos --> vms
+    talops -.-> haproxy
+    talops -.-> vllm
+    tf --> state
+    talops --> vault
+    platform -->|"ArgoCD deploys workloads onto"| talos
+```
+
+`talops` reads `terraform/terraform.tfvars`, plans the VMs through Terraform, then bootstraps and reconciles the Talos cluster from the same desired state. Two hosts outside the cluster are converged by `talops` too: the HAProxy load balancer (`talops haproxy`) and the vLLM GPU host (`talops vllm`). Workloads are not declared here — they belong to `platform` and the tenant deployment repos.
+
 ## Structure
 
 ```
-terraform/    Proxmox VM definitions (providers, variables, control/worker nodes)
+terraform/    Proxmox VM definitions (providers, variables, control-plane and worker nodes)
 bootstrap/    Go CLI tool (talops) - cluster bootstrap, reconciliation, infrastructure management
 clusters/     Per-cluster runtime state created by talops (plaintext working files are
               gitignored; the SOPS+age encrypted vault is the shared source of truth)
 inference/    Serving definitions for hosts outside the cluster (vllm/serving.yaml) and
               the weekly model audit's configuration (vllm/audit.yaml)
 scenarios/    Step-by-step operational runbooks and scaling-test fixtures
+extensions/   Talos system extension image sources (extensions/iscsi-tools)
 docs/         Architecture and operations documentation
+Makefile      Top-level build, lint and test targets for talops
 ```
+
+## Stack
+
+| Component | Role | Version pinned in |
+| --- | --- | --- |
+| Proxmox VE | Hypervisor | not pinned here |
+| Terraform with the bpg/proxmox provider | VM definitions | `terraform/providers.tf` |
+| Talos Linux and Kubernetes | Cluster nodes | `terraform/terraform.tfvars.example` |
+| `talops` | Go CLI that bootstraps and reconciles the cluster | `bootstrap/go.mod` |
+| SOPS and age | Encrypted secrets in git | not pinned here |
+| HAProxy | Load balancer in front of the cluster | not pinned here |
 
 ## Quick Start
 
@@ -75,11 +117,34 @@ talops vllm audit            List new Hub models that could replace the served o
 talops secrets status        Show vault recipients and artifact state
 talops secrets hydrate/seal  Decrypt vault to working files / encrypt back
 talops secrets lock          Seal the vault and remove plaintext working copies
-talops secrets edit          Edit a secret in $EDITOR and re-seal it
+talops secrets edit          Edit a secret in $EDITOR and re-seal it (takes tfvars|secrets|talosconfig|state)
 talops secrets add-device    Authorize a device's age key and re-key the vault
 talops version               Print the talops version
 ```
 
+## Reuse this
+
+The licence allows noncommercial use only.
+
+- `terraform/` - Proxmox VM definitions on any Proxmox VE host, with Terraform state on S3-compatible storage declared in the backend block of `terraform/providers.tf`. Change `terraform/terraform.tfvars.example` (endpoint, API token, node names, CPU/RAM/disk, IP and MAC plan) and the backend block (bucket, endpoint, CA), or swap the backend. Delete the VM files for machines you do not have: `gpu-node.tf`, `haproxy-node.tf`, `devbox2-node.tf`, `dev-vm-node.tf`.
+- `bootstrap/` - The `talops` CLI: provision, reconcile, status, rolling upgrades and secret management for a Talos cluster described by `terraform.tfvars`. Change the cluster name, the Talos and Kubernetes pins, and the age recipients in `.sops.yaml`. Drop the `haproxy` and `vllm` subcommands if you do not run those two hosts.
+- SOPS+age vault pattern - Encrypted `*.enc.yaml` files in git with `talops secrets hydrate`, `seal`, `lock` and `add-device` around them. Reusable as-is; change which artifacts are vaulted and who holds keys, per `docs/secrets.md`.
+- `scenarios/` - Runbooks and scaling-test fixtures. They assume this lab's hardware, so read them as reference; `scenarios/scaling_tests/*.tfvars` are reusable Terraform fixtures if you rename the nodes.
+- `inference/vllm/` - `serving.yaml` for a Quadlet-managed vLLM host plus the weekly `audit.yaml`. Change the model, the host and the audit settings, or drop `talops vllm` entirely.
+
+## Docs
+
+- [Architecture](docs/ARCHITECTURE.md) - components and flows of the provisioning system
+- [Operations](docs/OPERATIONS.md)
+- [Cluster overview](docs/cluster-overview.md)
+- [Secrets setup](docs/secrets.md) - SOPS+age vault, device onboarding, revocation
+- [Talos upgrade](docs/talos-upgrade.md) and [Kubernetes upgrade](docs/k8s-upgrade.md)
+- [vLLM serving](docs/vllm-serving.md)
+- [Terraform layer](terraform/README.md) - why the `lifecycle` guards exist
+- [Runbooks and scaling tests](scenarios/)
+
 ## Demo
 
 https://github.com/user-attachments/assets/2cd27971-e04d-49a2-a943-11a4b5760b81
+
+Sibling repos: [jdwlabs/apps](https://github.com/jdwlabs/apps), [jdwlabs/deployments](https://github.com/jdwlabs/deployments), [jdwlabs/platform](https://github.com/jdwlabs/platform), [jdwlabs/infrastructure](https://github.com/jdwlabs/infrastructure).
