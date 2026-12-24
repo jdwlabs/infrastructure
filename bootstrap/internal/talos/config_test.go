@@ -1,7 +1,10 @@
 package talos
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -12,6 +15,7 @@ import (
 	"github.com/jdwlabs/infrastructure/bootstrap/internal/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 )
 
 func TestNewNodeConfig(t *testing.T) {
@@ -916,4 +920,62 @@ func TestRenderRolePatchRejectsUnparseableVersion(t *testing.T) {
 	cfg.TalosVersion = "not-a-version"
 	_, err := NewNodeConfig(cfg).renderRolePatch(&types.NodeSpec{VMID: 1, Name: "n", Role: types.RoleWorker})
 	require.Error(t, err)
+}
+
+// etcd settings move from the v1alpha1 cluster.etcd section to EtcdMemberConfig
+// at 1.15, so each contract must carry them in exactly one of the two places.
+func TestControlPlanePatchPlacesEtcdArgsByContract(t *testing.T) {
+	want := map[string]string{
+		"quota-backend-bytes":       "4294967296",
+		"auto-compaction-mode":      "periodic",
+		"auto-compaction-retention": "1",
+		"heartbeat-interval":        "500",
+		"election-timeout":          "5000",
+		"listen-metrics-urls":       "http://0.0.0.0:2381",
+	}
+
+	type document struct {
+		Kind      string            `yaml:"kind"`
+		ExtraArgs map[string]string `yaml:"extraArgs"`
+		Cluster   struct {
+			Etcd struct {
+				ExtraArgs map[string]string `yaml:"extraArgs"`
+			} `yaml:"etcd"`
+		} `yaml:"cluster"`
+	}
+
+	for version, multidoc := range map[string]bool{"v1.13.4": false, "v1.14.9": false, "v1.15.0": true} {
+		t.Run(version, func(t *testing.T) {
+			cfg := types.TestConfig()
+			cfg.TalosVersion = version
+
+			rendered, err := NewNodeConfig(cfg).renderRolePatch(&types.NodeSpec{Name: "cp-1", Role: types.RoleControlPlane})
+			require.NoError(t, err)
+
+			var legacy, member map[string]string
+			dec := yaml.NewDecoder(bytes.NewReader(rendered))
+			for {
+				var doc document
+				err := dec.Decode(&doc)
+				if errors.Is(err, io.EOF) {
+					break
+				}
+				require.NoError(t, err)
+				if doc.Cluster.Etcd.ExtraArgs != nil {
+					legacy = doc.Cluster.Etcd.ExtraArgs
+				}
+				if doc.Kind == "EtcdMemberConfig" {
+					member = doc.ExtraArgs
+				}
+			}
+
+			if multidoc {
+				assert.Equal(t, want, member)
+				assert.Nil(t, legacy)
+			} else {
+				assert.Equal(t, want, legacy)
+				assert.Nil(t, member)
+			}
+		})
+	}
 }
