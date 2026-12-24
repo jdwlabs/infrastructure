@@ -376,18 +376,31 @@ the load balancer too.
    ```
 
    The drain will **not** run to completion, and waiting longer will not
-   help. `platform-litellm-db-cluster` and `platform-postgresql-cluster-non`
-   are single-instance, so their CNPG `-primary` PodDisruptionBudget allows
-   zero disruptions permanently; every Longhorn `instance-manager` carries
-   one at zero too while its volumes are attached. Eviction of those never
-   succeeds — give the drain a bounded timeout, then shut the databases down
-   yourself with a direct delete, which is not checked against a PDB and
-   still gives Postgres a clean checkpoint:
+   help. Every Longhorn `instance-manager` carries a PodDisruptionBudget that
+   allows zero disruptions while its volumes are attached, and so does the
+   `-primary` budget of any single-instance CNPG cluster
+   (`platform-litellm-db-cluster` and `platform-postgresql-cluster-non`),
+   permanently. Eviction of those never succeeds, so give the drain a bounded
+   timeout, then list the database pods still on this node:
    ```
    kubectl drain talos-lx0-6a4 --ignore-daemonsets --delete-emptydir-data \
      --force --timeout=360s        # expect it to fail on the PDB-bound pods
-   kubectl delete pod -n ai-sre platform-litellm-db-cluster-1 --grace-period=60
-   kubectl delete pod -n database platform-postgresql-cluster-non-3 --grace-period=60
+   kubectl get clusters.postgresql.cnpg.io -A    # INSTANCES column
+   kubectl get pods -A -l cnpg.io/podRole=instance \
+     --field-selector spec.nodeName=talos-lx0-6a4 -L cnpg.io/cluster
+   ```
+   These databases move between workers, so go by that list and not by pod
+   names from an earlier restart:
+
+   - **Empty list:** nothing to delete.
+   - **A pod whose cluster has `INSTANCES` 1:** delete it, using the namespace
+     and name from the list. A direct delete is not checked against a PDB and
+     still gives Postgres a clean checkpoint.
+   - **A `platform-postgresql-cluster-prd` pod:** do not delete it. That
+     cluster has replicas and should have drained by itself; find out why it
+     did not before going on.
+   ```
+   kubectl delete pod -n <namespace> <pod> --grace-period=60
    kubectl get pods -A --field-selector spec.nodeName=talos-lx0-6a4 | grep -v Completed
                                             # DaemonSets + instance-managers only
    ```
