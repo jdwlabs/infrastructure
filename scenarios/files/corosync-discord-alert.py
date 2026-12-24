@@ -363,6 +363,28 @@ def save_state(path, state, lock):
     os.replace(path + ".tmp", path)
 
 
+class Saver:
+    """Keep alerting from memory when the state cannot be written."""
+
+    def __init__(self, path, state, lock):
+        self.args = (path, state, lock)
+        self.failing = False
+
+    def save(self):
+        """Return False if the state is still only in memory."""
+        try:
+            save_state(*self.args)
+        except OSError as error:
+            if not self.failing:
+                log(f"cannot save state ({error.strerror}), still alerting")
+            self.failing = True
+            return False
+        if self.failing:
+            log("state saved again")
+        self.failing = False
+        return True
+
+
 def journal_command(state):
     command = shlex.split(os.environ.get("CAD_JOURNALCTL", JOURNALCTL))
     command += ["--follow", "--no-tail", "--output=json"]
@@ -402,6 +424,7 @@ def main():
     stop = threading.Event()
     host = socket.gethostname()
     alerts = Alerts(state, host, config)
+    saver = Saver(path, state, lock)
     outbox = Outbox(state, lock, changed, webhook, config)
     if notice:
         outbox.put(f"**{host}** {notice}", time.time())
@@ -471,9 +494,10 @@ def main():
         if changed.is_set() and now - saved >= 1:
             changed.clear()
             saved = now
-            save_state(path, state, lock)
+            if not saver.save():
+                changed.set()
 
-    save_state(path, state, lock)
+    saver.save()
     journal.terminate()
     return status
 

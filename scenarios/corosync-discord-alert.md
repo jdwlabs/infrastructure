@@ -28,7 +28,9 @@ The service saves its journal position, counters and unsent messages in
 `/var/lib/private/corosync-discord-alert/state.json`. After a restart or
 reboot it reads on from that position and reports the gap as one summary.
 Failed posts are retried for 24 hours with at most 100 queued; what is dropped
-is counted in the next message that gets through.
+is counted in the next message that gets through. If the state file cannot be
+written (a full disk), the service logs `cannot save state` and keeps alerting
+from memory; a restart before it can save again may repeat or miss messages.
 
 What it cannot do: a host that is off or cut off says nothing until it is
 back, so rely on its peers' messages for that. If all hosts or the site's
