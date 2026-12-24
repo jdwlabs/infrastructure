@@ -18,7 +18,9 @@ everyone" and "everyone lost pve5" look different.
 
 `node N` is the corosync node ID; `corosync-cfgtool -s` and
 `/etc/pve/corosync.conf` map it to a host. Events inside a window are counted
-and posted when it closes, as `N events, N-1 suppressed`. A single link blip
+and posted when it closes, as `N events, N-1 suppressed`. A quorum or
+membership event discards an unposted opposite one, noted as `also N unposted
+...`, so the last message always shows the current state. A single link blip
 that recovers within 30 s is not posted. A link that flaps all day costs at
 most 48 messages per node per reporting host.
 
@@ -143,8 +145,8 @@ pvecm status    # Quorate: Yes, 5 nodes
 ```
 
 Expect every other host to post `node N LEFT` and then `node N JOINED` for the
-restarted node within a minute. A very fast restart may post them in one
-message. Attach the message text and times as evidence.
+restarted node within a minute. A very fast restart may post only `JOINED`,
+noting the unposted `LEFT`. Attach the message text and times as evidence.
 
 ## Silence and tune
 
