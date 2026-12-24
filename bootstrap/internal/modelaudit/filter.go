@@ -11,6 +11,27 @@ import (
 
 var servablePipelines = map[string]bool{"text-generation": true, "image-text-to-text": true}
 
+// Tags that mark a model built to drive a screen. "computer-use" is left out
+// because general vision-language models list it as one capability among many.
+var screenAgentTags = []string{
+	"gui-agent", "mobile-agent", "web-agent", "computer-use-agent", "computer-use agent", "phone-use agent",
+}
+
+// screenAgentTag returns what marks a repo as a screen-control agent, or "".
+// Those share image-text-to-text with general vision-language models, so the
+// pipeline tag cannot tell them apart.
+func screenAgentTag(tags []string) string {
+	for _, tag := range screenAgentTags {
+		if slices.Contains(tags, tag) {
+			return tag
+		}
+	}
+	if slices.Contains(tags, "computer-use") && slices.Contains(tags, "agent") {
+		return "computer-use, agent"
+	}
+	return ""
+}
+
 // PreFilter rejects on list data alone, so the three enrichment requests per
 // repo are only spent on plausible ones. It returns the resolved licence, or
 // the first failing step's reason.
@@ -28,6 +49,9 @@ func PreFilter(it hub.ListItem, cfg Config, hasToken bool) (license, reason stri
 		return "", "pipeline_tag missing"
 	case !servablePipelines[pt]:
 		return "", "pipeline_tag " + pt
+	}
+	if tag := screenAgentTag(it.Tags); tag != "" {
+		return "", fmt.Sprintf("screen-control agent (tagged %s)", tag)
 	}
 
 	license = string(it.CardData.License)
