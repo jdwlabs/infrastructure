@@ -165,6 +165,14 @@ class AlertsTest(unittest.TestCase):
         alerts.line(UP, time.time(), time.time())
         self.assertIsNone(alerts.tick(time.time() + 60))
 
+    def test_restart_waits_for_the_opposite_event_before_posting(self):
+        before = cad.Alerts({}, "pve1", CONFIG)
+        before.line(LOST, time.time() - 60, time.time() - 60)
+        alerts = cad.Alerts(before.state, "pve1", CONFIG)
+        self.assertIsNone(alerts.tick(time.time() + 1))
+        alerts.line(REGAINED, time.time(), time.time())
+        self.assertNotIn("LOST QUORUM", alerts.tick(time.time() + 6))
+
 
 class Hook(http.server.ThreadingHTTPServer):
     def __init__(self):
@@ -229,6 +237,15 @@ class DeliveryTest(unittest.TestCase):
         for index in range(20):
             outbox.put(f"line {index}", time.time())
         self.assertEqual(len(outbox.state["outbox"]), 2)
+
+    def test_long_outage_keeps_the_latest_alert(self):
+        outbox = self.outbox(self.hook.url)
+        start = time.time()
+        for hours, text in ((0, "first"), (1, "second"), (23.5, "lost quorum")):
+            outbox.put(text, start + hours * 3600)
+        outbox.send_one(start + 26 * 3600)
+        self.assertIn("lost quorum", "\n".join(self.hook.posts))
+        self.assertIn("1 earlier alerts were not delivered", self.hook.posts[0])
 
     def test_revoked_webhook_drops_and_reports(self):
         self.hook.replies = [404]
