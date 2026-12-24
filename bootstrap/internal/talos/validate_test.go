@@ -53,8 +53,9 @@ func talosctlContract(t *testing.T, talosctl string) *talosconfig.VersionContrac
 
 // TestRolePatchesValidateAgainstTargetVersion renders each role's patch the way
 // talops renders it for a real node and runs the Talos validator over the
-// result, at the Talos version this repo currently targets and at the version the live
-// cluster still runs.
+// result, at the Talos version this repo currently targets, at the version the
+// live cluster still runs and at the release the upgrade between them passes
+// through.
 //
 // Rendering is what makes the check honest. A patch key can be individually
 // well-formed and still be rejected once it lands on a base config, because
@@ -93,6 +94,7 @@ func TestRolePatchesValidateAgainstTargetVersion(t *testing.T) {
 		installerImage string
 	}{
 		{"live-cluster", "v1.13.4", "ghcr.io/siderolabs/installer:v1.13.4"},
+		{"upgrade-step", "v1.14.9", "factory.talos.dev/nocloud-installer/b553b4a25d76e938fd7a9aaa7f887c06ea4ef75275e64f4630e6f8f739cf07df:v1.14.9"},
 		{"repo-target", targetPin(t, "talos_version"), targetPin(t, "installer_image")},
 	}
 

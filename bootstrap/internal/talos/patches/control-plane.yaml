@@ -133,8 +133,8 @@ cluster:
 {{- end }}
 {{- if .MultidocEtcd }}
 ---
-# Same settings as the cluster.etcd block above, which 1.15 rejects in favour of
-# this document. The two must stay in step.
+# Same settings as the cluster.etcd block above. 1.15 deprecates that block and
+# rejects it only alongside the new etcd documents. The two must stay in step.
 apiVersion: v1alpha1
 kind: EtcdMemberConfig
 extraArgs:
