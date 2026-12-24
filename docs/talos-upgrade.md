@@ -59,7 +59,7 @@ These pins move together and must agree before any node is touched:
 - The `talos_version` and `installer_image` in every
   `scenarios/scaling_tests/*.tfvars` fixture.
 - `TALOS_VERSION` and `INSTALLER_TAG` in `.github/workflows/extension-image.yml`,
-  plus the two base-image digests that must match it (`QEMU_GUEST_AGENT_IMAGE`
+  plus the image digests that must match it (each `STOCK_EXTENSION_IMAGES` entry
   and the `FROM` line of `extensions/iscsi-tools/Dockerfile`; the workflow
   fails the build when they disagree with the Image Factory list and prints the
   expected value).

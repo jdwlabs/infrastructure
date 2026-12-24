@@ -40,11 +40,19 @@ env:
   # installer tag embeds the Talos version it installs.
   INSTALLER_TAG: v1.15.0-iscsi.1
   TALOS_VERSION: v1.15.0
-  # Pinned to the digest the official extensions bundle for TALOS_VERSION
-  # resolves — the same bits the current Image Factory schematic ships.
-  # Re-derive from ghcr.io/siderolabs/extensions:<version> (crane export,
-  # image-digests file) whenever TALOS_VERSION moves.
-  QEMU_GUEST_AGENT_IMAGE: ghcr.io/siderolabs/qemu-guest-agent:11.1.4@sha256:da664343d9f5077dfae0e8a9672a0f0cbeb7f584e9cf50c3d9247ca8d8be4b07
+  # The Image Factory schematic every node runs. The installer must carry the
+  # same extensions: one left out is removed from the node on upgrade, and
+  # Longhorn needs util-linux-tools while the role patches load the zfs module.
+  FLEET_SCHEMATIC: b553b4a25d76e938fd7a9aaa7f887c06ea4ef75275e64f4630e6f8f739cf07df
+  # The schematic's other extensions, unmodified. Pinned to the digests the
+  # official bundle for TALOS_VERSION resolves — the same bits the current Image
+  # Factory schematic ships. Re-derive from
+  # ghcr.io/siderolabs/extensions:<version> (crane export, image-digests file)
+  # whenever TALOS_VERSION moves.
+  STOCK_EXTENSION_IMAGES: |
+    ghcr.io/siderolabs/qemu-guest-agent:11.1.4@sha256:da664343d9f5077dfae0e8a9672a0f0cbeb7f584e9cf50c3d9247ca8d8be4b07
+    ghcr.io/siderolabs/util-linux-tools:2.42.4@sha256:7ff6ddefecba73469302d1d0d4e5a5e8b727f81e68c4810334cd2872bf3d8540
+    ghcr.io/siderolabs/zfs:2.4.5-v1.15.0@sha256:a086d17ae5179eea78efe1d1183946849e2127daffdee6bd7183f2300cd4d6a8
 
 jobs:
   build:
@@ -52,34 +60,40 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
 
-      # Both base images are pinned by digest to what the Image Factory
+      # Every upstream image is pinned by digest to what the Image Factory
       # resolves for TALOS_VERSION, so the extension carries the same bits the
       # fleet's own Talos release ships. Their upstream tags are re-pushed per
       # Talos release, so a digest bump that follows a tag silently builds one
       # Talos version's extension into another's installer — proven by three
       # such bumps landing here before this check existed. Comparing against
       # the factory is the only way to tell the two apart.
-      - name: Verify base digests match TALOS_VERSION
+      - name: Verify extensions match the fleet and TALOS_VERSION
         run: |
           python3 - <<'EOF'
           import json, os, re, sys, urllib.request
 
+          def fetch(path):
+              with urllib.request.urlopen(f"https://factory.talos.dev/{path}", timeout=30) as response:
+                  return response.read().decode()
+
           talos = os.environ["TALOS_VERSION"]
-          url = f"https://factory.talos.dev/version/{talos}/extensions/official"
-          with urllib.request.urlopen(url, timeout=30) as response:
-              official = {e["name"]: e["digest"] for e in json.load(response)}
+          official = {e["name"]: e["digest"] for e in json.loads(fetch(f"version/{talos}/extensions/official"))}
+          fleet = set(re.findall(r"^\s*- (siderolabs/\S+)", fetch(f"schematics/{os.environ['FLEET_SCHEMATIC']}"), re.M))
 
           dockerfile = open("extensions/iscsi-tools/Dockerfile").read()
-          pinned = {
-              "siderolabs/iscsi-tools": re.search(r"^FROM \S+@(sha256:[0-9a-f]+)", dockerfile, re.M).group(1),
-              "siderolabs/qemu-guest-agent": os.environ["QEMU_GUEST_AGENT_IMAGE"].split("@")[1],
-          }
+          pinned = {"siderolabs/iscsi-tools": re.search(r"^FROM \S+@(sha256:[0-9a-f]+)", dockerfile, re.M).group(1)}
+          for image in os.environ["STOCK_EXTENSION_IMAGES"].split():
+              ref, digest = image.split("@")
+              pinned[ref.removeprefix("ghcr.io/").rsplit(":", 1)[0]] = digest
 
           drift = [(n, p, official.get(n)) for n, p in pinned.items() if p != official.get(n)]
           for name, have, want in drift:
-              where = "extensions/iscsi-tools/Dockerfile" if "iscsi" in name else "QEMU_GUEST_AGENT_IMAGE in this workflow"
+              where = "extensions/iscsi-tools/Dockerfile" if "iscsi" in name else "STOCK_EXTENSION_IMAGES in this workflow"
               print(f"::error::{name} is pinned to {have}, but Talos {talos} ships {want}. Update {where}.")
-          sys.exit(1 if drift else 0)
+          differs = fleet ^ pinned.keys()
+          for name in sorted(differs):
+              print(f"::error::{name} is {'missing from' if name in fleet else 'only in'} the forked installer, compared with the fleet schematic.")
+          sys.exit(1 if drift or differs else 0)
           EOF
 
       - name: Build extension image
@@ -167,13 +181,17 @@ jobs:
           ext_digest=$(crane digest --platform linux/amd64 "$source:$EXTENSION_TAG")
           mkdir -p _out ~/.docker
           [ -f ~/.docker/config.json ] || echo '{}' > ~/.docker/config.json
+          stock=()
+          for image in $STOCK_EXTENSION_IMAGES; do
+            stock+=(--system-extension-image "$image")
+          done
           docker run --rm --network host -v "$PWD/_out:/out" \
             -v "$HOME/.docker/config.json:/root/.docker/config.json:ro" \
             "ghcr.io/siderolabs/imager:$TALOS_VERSION" installer \
             --arch amd64 \
             --platform nocloud \
             --system-extension-image "$source@$ext_digest" \
-            --system-extension-image "$QEMU_GUEST_AGENT_IMAGE"
+            "${stock[@]}"
           test -f _out/installer-amd64.tar
 
       - name: Push installer image
