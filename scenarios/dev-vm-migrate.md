@@ -26,9 +26,9 @@ measured use (`docs/devbox2-provisioning.md` §4) and has since been raised to
 for the 16GB footprint. A node that cannot fit 16GB cannot fit 20GB either.
 
 Figures captured live 2026-09-01 (`docs/devbox2-provisioning.md` §2). The
-pve1 and pve5 free-RAM columns are **projected, not measured** — devbox2
-doesn't exist yet and the pve5 reclaim hasn't been applied, so those two
-numbers assume both land as designed, not what `pvesh` returns right now:
+pve1 and pve5 free-RAM figures were **projected, not measured**: they predate
+devbox2 and the resize to 16GB, both of which have since landed. Re-check them
+live before relying on them:
 
 | Node | Total RAM | Free RAM | Fits 16 GB? | Excluded? |
 |---|---|---|---|---|

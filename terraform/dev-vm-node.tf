@@ -116,6 +116,7 @@ resource "proxmox_virtual_environment_vm" "dev_vm" {
   # A memory change must not power devbox off from inside the apply: the
   # operator checks pve5 has room between the shutdown and the start. The apply
   # only writes PVE's pending config and warns that a manual restart is needed.
+  # This protects a running VM only: applied while stopped, devbox is started.
   reboot_after_update = false
 
   stop_on_destroy = true

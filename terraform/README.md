@@ -254,7 +254,9 @@ Two alternatives were considered and rejected:
 VM is fully stopped and started; a guest reboot will not pick it up. `dev_vm`
 sets `reboot_after_update = false`, so an apply writes the new size as pending
 PVE config, warns that a reboot is required, and leaves the VM running. Stop
-and start it by hand, after checking pve5 has room for the new size.
+and start it by hand, after checking pve5 has room for the new size. Never
+apply a memory change while devbox is stopped: the provider then starts it at
+the new size, with no chance to check.
 
 `docs/devbox2-provisioning.md` §6.1 has the steps for the current change. Run
 them from devbox2 (192.168.1.57), and keep the plan `-target`ed: it is what
