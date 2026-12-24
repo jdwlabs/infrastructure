@@ -19,3 +19,18 @@ provisioning:
   minSize: 199GiB
   maxSize: 200GiB
   grow: false
+---
+# The default of 110 is a lower ceiling than what one large worker needs to take
+# over the other's pods during a drain. 200 still fits the node's /24 pod range
+# (253 addresses, one of them taken by cilium_host).
+{{- if .MultidocKubernetes }}
+apiVersion: v1alpha1
+kind: KubeletConfig
+config:
+  maxPods: 200
+{{- else }}
+machine:
+  kubelet:
+    extraConfig:
+      maxPods: 200
+{{- end }}
