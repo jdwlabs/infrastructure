@@ -399,9 +399,9 @@ variable "dev_vm_cores" {
 }
 
 variable "dev_vm_memory" {
-  description = "Dedicated memory (MiB) for the dev VM. Sized against measured use, not the original estimate: the VM's resident working set is ~4G and the rest was page cache. The original 32G left pve5 committing 128G of dedicated memory against 123.5G of physical RAM, solvent only because KSM was deduplicating across its three guests."
+  description = "Dedicated memory (MiB) for the dev VM. 20G gives concurrent agent sessions and builds more room than 16G did. pve5 is the ceiling: 123.5G physical with no ballooning on its guests, which leaves about 4G spare at its recent low at this size and almost none at 24G."
   type        = number
-  default     = 16384
+  default     = 20480
 }
 
 variable "dev_vm_disk_size" {

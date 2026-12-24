@@ -1,7 +1,8 @@
 # devbox2 — Lifeboat VM Provisioning and the pve5 Memory Reclaim
 
 Status: **§5 step 1 applied — devbox2 is live on pve1 as VMID 112
-(192.168.1.57). The pve5 memory reclaim is not yet applied.** Capacity figures
+(192.168.1.57). The pve5 memory reclaim to 16 GiB is applied; the raise to
+20 GiB (§6.1) is run by hand after merge.** Capacity figures
 captured live 2026-09-01 via `pvesh` and `kubectl`; re-verify before acting if
 reading this more than a few weeks later.
 
@@ -347,6 +348,9 @@ that headroom, which leaves room for one working session, not several.
 
 ## 4. Design — the pve5 reclaim
 
+This resize is applied. `dev_vm_memory` has since been raised to 20480; §6.1
+covers that change.
+
 `dev_vm_memory` moves from 32768 to 16384. pve5 goes from 128 GB allocated on
 123.5 GB physical to 112 GB, restoring ~11.5 GB of genuine reserve and removing
 the dependency on KSM for solvency. devbox retains 12 GB of headroom above its
@@ -410,6 +414,9 @@ Two consequences for the ordering below:
   to assume.
 
 ### The sequence
+
+This sequence is the record of the 16 GiB resize, which is done. For the
+change to 20 GiB, use §6.1.
 
 The ordering is not incidental — the reclaim stops the machine the operator
 works from, so the lifeboat has to exist and be proven able to actually do
@@ -484,6 +491,101 @@ it from, not after.
   running; devbox SSH is back; the cluster still shows 8 nodes Ready.
 - The 02:00 `vzdump` of VM 111 succeeds on the following night. Seven healthy
   dailies exist today on `truenas-backup`, averaging ~19.8 GB.
+
+### 6.1 Raising devbox to 20 GiB
+
+pve5 on 2026-12-24: 123.5 GiB total; haproxy-1 1 GiB, devbox 16, talos worker
+VM 304 64, vLLM VM 500 32 (pinned). Available 11.8 GiB, that day's low 9.6,
+16-day low 8.26. KSM was saving about 10.3 GiB, which can shrink. 8 GiB of swap
+unused, no OOM kills.
+
+**Start threshold: 26 GiB available on pve5 with devbox stopped.** That is
+20 GiB for devbox, plus 3.5 GiB for the fall from the 11.8 GiB reading to the
+16-day low, plus a 2 GiB floor for the host, rounded up. It does not cover KSM
+losing most of its saving.
+
+**Preconditions.** Stop if any is not met.
+
+- The dotfiles per-agent memory-limit PR is merged.
+- A quiet time is agreed: devbox goes down and every session on it ends.
+- All work on devbox is committed and pushed.
+- You are on devbox2, in an up-to-date `main` checkout, with devbox running.
+
+**Steps**, from devbox2:
+
+1. Plan, scoped to the VM, and read it:
+   ```sh
+   cd terraform
+   terraform plan -target=proxmox_virtual_environment_vm.dev_vm -out=tfplan
+   terraform show tfplan
+   ```
+   Expect `0 to destroy` and, on `dev_vm`, only in-place changes:
+   `memory.dedicated` 16384 -> 20480 and `reboot_after_update` true -> false
+   (a provider setting, not VM config). No memory change, or another target
+   value, means the vaulted tfvars set `dev_vm_memory` and override the
+   default: fix that first. Anything else, including a snippet replacement,
+   means stop (`terraform/README.md`).
+2. Apply. It must warn that a reboot is required and leave devbox running:
+   ```sh
+   terraform apply tfplan
+   ssh root@pve5 'qm pending 111 | grep memory'   # cur 16384, new 20480
+   ```
+3. Shut devbox down, and wait for `status: stopped`:
+   ```sh
+   ssh root@pve5 'qm shutdown 111 --timeout 180'
+   ssh root@pve5 'qm status 111'
+   ```
+4. Immediately before starting it, check free memory:
+   ```sh
+   ssh root@pve5 'awk "/^MemAvailable:/ {printf \"%.1f GiB\\n\", \$2/1048576}" /proc/meminfo'
+   ```
+5. At 26.0 GiB or more, start it:
+   ```sh
+   ssh root@pve5 'qm start 111'
+   ```
+   Below 26.0 GiB, do not start at 20 GiB. Start at the old size, then merge
+   the revert described under Rollback:
+   ```sh
+   ssh root@pve5 'qm set 111 --memory 16384'
+   ssh root@pve5 'qm start 111'
+   ```
+
+**Afterwards:**
+
+- `ssh root@pve5 'free -g'`: record the available figure.
+- `ssh dev-admin@192.168.1.56 'free -g'`: devbox is reachable and shows the new
+  size.
+- `kubectl get nodes`: 8 Ready.
+- On devbox, apply the per-agent memory limits from the merged dotfiles change
+  and confirm they are active.
+
+**Rollback:**
+
+```sh
+ssh root@pve5 'qm set 111 --memory 16384'
+ssh root@pve5 'qm shutdown 111 --timeout 180'
+ssh root@pve5 'qm status 111'                  # wait for "status: stopped"
+ssh root@pve5 'qm start 111'
+```
+
+Then merge a PR that sets the `dev_vm_memory` default back to 16384, keeping
+`reboot_after_update = false`, so Terraform agrees. Do not apply `dev_vm`
+before it merges: that would queue 20 GiB again for the next start.
+
+**If pve5 runs short later.** The host's Linux OOM killer may kill a VM
+process. The likeliest is the largest, talos worker VM 304: for that
+Kubernetes node it is a power loss, and its pods restart elsewhere or wait.
+vLLM VM 500 has pinned memory and needed a cold power cycle once after a
+restart (`scenarios/gpu-passthrough-wedge-recovery.md`), so do not restart it
+lightly to free memory.
+
+Watch, on pve5: `MemAvailable` in `/proc/meminfo`, swap use (`free -g`),
+`/sys/kernel/mm/ksm/pages_sharing` falling, and `dmesg | grep -i oom`.
+
+If available memory stays under 3 GiB, swap starts filling, or an OOM kill
+appears, first shut devbox down cleanly and return it to 16 GiB: run the
+Rollback commands from devbox2. Then check `qm status 304` and `qm status 500`
+and recover whatever was killed.
 
 ## 7. What this does not solve
 

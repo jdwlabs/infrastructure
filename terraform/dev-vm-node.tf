@@ -113,6 +113,11 @@ resource "proxmox_virtual_environment_vm" "dev_vm" {
   # A daily-driver box should come back up unattended after its host restarts.
   on_boot = true
 
+  # A memory change must not power devbox off from inside the apply: the
+  # operator checks pve5 has room between the shutdown and the start. The apply
+  # only writes PVE's pending config and warns that a manual restart is needed.
+  reboot_after_update = false
+
   stop_on_destroy = true
   scsi_hardware   = "virtio-scsi-single"
   boot_order      = ["scsi0"]

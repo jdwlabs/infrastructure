@@ -248,34 +248,15 @@ Two alternatives were considered and rejected:
   uneventful, and "most likely uneventful" is the wrong standard for the boot
   you are relying on to come back.
 
-## Applying the devbox memory reclaim
+## Applying a devbox memory change
 
-`dev_vm_memory` is 16384 in config and 32768 in state. The change is in-place,
-but `balloon: 0` means the allocation is dedicated and only re-read when the
-VM is fully stopped and started — a guest reboot will not pick it up.
+`balloon: 0` means devbox's allocation is dedicated and only re-read when the
+VM is fully stopped and started; a guest reboot will not pick it up. `dev_vm`
+sets `reboot_after_update = false`, so an apply writes the new size as pending
+PVE config, warns that a reboot is required, and leaves the VM running. Stop
+and start it by hand, after checking pve5 has room for the new size.
 
-Run this from devbox2 (192.168.1.57). Running it from devbox powers off the
-machine mid-apply. `docs/devbox2-provisioning.md` §5 carries the full ordering
-and the verification either side of it; the Terraform-specific part is:
-
-1. Clear the snippet drift above and confirm `dev_vm_cloud_init` no longer
-   appears in the plan.
-2. Plan the resize scoped to the VM, and read it before applying:
-   ```sh
-   terraform plan -target=proxmox_virtual_environment_vm.dev_vm -out=tfplan
-   terraform show tfplan    # expect: 0 to add, 2 to change, 0 to destroy
-   terraform apply tfplan
-   ```
-   The two changes are `dev_vm`'s `memory.dedicated` 32768 -> 16384 and its
-   image's `overwrite` true -> false. Anything else — in particular anything
-   in the destroy column — means stop.
-3. Stop and start devbox from pve5. `qm shutdown` rather than `qm stop`: the
-   guest agent is available and this is the operator's own workstation.
-   ```sh
-   ssh root@pve5 'qm shutdown 111'
-   ssh root@pve5 'qm start 111'
-   ```
-
-The `-target` is not caution for its own sake — it is what keeps the pending
-`haproxy-1` snippet replacement, and the dnsmasq rollout it arms, out of an
-apply that is only supposed to resize a VM.
+`docs/devbox2-provisioning.md` §6.1 has the steps for the current change. Run
+them from devbox2 (192.168.1.57), and keep the plan `-target`ed: it is what
+keeps a pending `haproxy-1` snippet replacement, and the dnsmasq rollout it
+arms, out of an apply that is only supposed to resize a VM.

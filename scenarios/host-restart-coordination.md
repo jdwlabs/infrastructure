@@ -1,12 +1,12 @@
 # Runbook: Coordinating a Proxmox host restart
 
-Status: **devbox2 exists; the pve5 memory reclaim does not.** devbox2 (VMID
-112, 192.168.1.57 on pve1, `docs/devbox2-provisioning.md`) was running on
-2026-10-02, so a pve5 restart has its lifeboat. The reclaim that was designed
-alongside it (`dev_vm_memory` 32768 → 16384) is still unapplied — VM 111's
-config read `memory: 32768` the same day. Live guest and quorum state below was
-checked 2026-09-01/02 unless a later date is given; re-verify before acting if
-reading this more than a few weeks later.
+Status: **devbox2 exists and the pve5 memory reclaim is applied.** devbox2
+(VMID 112, 192.168.1.57 on pve1, `docs/devbox2-provisioning.md`) was running on
+2026-10-02, so a pve5 restart has its lifeboat. VM 111 was resized to 16 GiB;
+`dev_vm_memory` has since been raised to 20480, which is live only once
+`docs/devbox2-provisioning.md` §6.1 has been run. Live guest and quorum state
+below was checked 2026-09-01/02 unless a later date is given; re-verify before
+acting if reading this more than a few weeks later.
 
 **This is the planned procedure.** For a host that went down without being
 asked — no pre-flight, no drain — start at `scenarios/proxmox-host-dark.md`.

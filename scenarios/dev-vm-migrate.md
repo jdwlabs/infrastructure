@@ -20,11 +20,10 @@ the same seconds-long switch-over.
 
 Migration needs a *second* node that can actually hold the VM — migrating
 pve5 → pve5 proves nothing. devbox was sized 8 cores / 32GB RAM when this
-runbook was first written; `dev_vm_memory` has since been resized to 16GB
-against measured use (`docs/devbox2-provisioning.md` §4), but that resize is
-committed, not yet applied — devbox is still running at 32GB today. The table
-below checks the more useful, forward-looking question anyway: does the
-fleet clear even the smaller, post-resize footprint?
+runbook was first written; `dev_vm_memory` was then resized to 16GB against
+measured use (`docs/devbox2-provisioning.md` §4) and has since been raised to
+20GB in config (§6.1 there says how it is applied). The table below was built
+for the 16GB footprint. A node that cannot fit 16GB cannot fit 20GB either.
 
 Figures captured live 2026-09-01 (`docs/devbox2-provisioning.md` §2). The
 pve1 and pve5 free-RAM columns are **projected, not measured** — devbox2
@@ -134,7 +133,7 @@ not just designed for.
 ## Abort criteria
 
 - Target's free memory doesn't clear the VM's *actual applied* allocation
-  (32GB until the pending `dev_vm_memory` resize lands, 16GB after) with
+  (check `qm config 111`; do not assume the Terraform default) with
   headroom for the target's existing workloads — this is the current,
   standing blocker either way.
 - The target's `local-lvm` can't hold the disk's used blocks.

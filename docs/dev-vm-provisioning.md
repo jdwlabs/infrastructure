@@ -8,10 +8,9 @@ but blocked on cluster capacity — see §8 and `scenarios/dev-vm-migrate.md`.
 deliberately smaller VM (devbox2, pve1) as a lifeboat for when this one's
 host is down, and covers the capacity reasoning behind both machines
 together — see that document rather than duplicating it here. `dev_vm_memory`
-below was resized from its original 32GB to 16GB against devbox's measured
-working set as part of that same design; the resize is committed but not yet
-applied, so §5.1's Terraform snippet still shows the value actually live
-today.
+was resized from its original 32GB to 16GB as part of that design, and has
+since been raised to 20GB in config. The raise is live only once
+`docs/devbox2-provisioning.md` §6.1 has been run.
 
 A dedicated, always-on Proxmox VM to be the full daily-driver dev environment
 for jdwlabs work — SSH + VS Code Remote-SSH from the Windows workstation,
@@ -120,7 +119,7 @@ dev_vm_node             = "pve5"
 dev_vm_name             = "devbox"
 dev_vm_id               = 111
 dev_vm_cores            = 8
-dev_vm_memory           = 32768   # 32GB
+dev_vm_memory           = 20480   # 20GB
 dev_vm_disk_size        = 500     # 500GB
 dev_vm_ip               = "192.168.1.56/24"
 dev_vm_gateway          = "192.168.1.254"
@@ -259,8 +258,8 @@ internet needed for package registries (apt, npm/pnpm, Docker Hub, GitHub).
    pve1 has 5.2 GiB *free* today (28.2GiB total, ~23GiB already allocated to
    haproxy-1 and talos-worker-01), dropping to ~3.2 GiB once devbox2 lands
    on it (`docs/devbox2-provisioning.md` §2-3). Neither figure covers even
-   the resized `dev_vm_memory` (16GiB, committed but not yet applied — see
-   above), let alone the original 32GiB. pve2/pve3/pve4 have less free
+   the current `dev_vm_memory` (20GiB, see above), let alone the original
+   32GiB. pve2/pve3/pve4 have less free
    still (~2.6GiB each, confirmed live) and are excluded anyway as
    control-plane hosts (req #4). No node in the cluster today can be Phase
    6's "other side." Unblocks only by adding cluster capacity or freeing an
