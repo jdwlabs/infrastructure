@@ -263,9 +263,9 @@ mount injection is needed at all**. `extensions/iscsi-tools/` holds the fork:
   custom nocloud installer `ghcr.io/jdwlabs/talos-installer` assembled by the
   matching `imager` from the fork and the digest-pinned stock extensions the
   current schematic also carries. The installer tag embeds the Talos version it
-  is built for: the workflow now targets `v1.15.0` (`v1.15.0-iscsi.1`), but the
-  live nodes still run `v1.13.4`, so the rollout below keeps using the already
-  published `v1.13.4-iscsi.1` until the Talos upgrade lands.
+  is built for. `v1.15.0-iscsi.1` is the first tag that carries all four
+  extensions the nodes run; the live nodes still run `v1.13.4`, so nothing can
+  use it until the Talos upgrade reaches `v1.14.9`.
 
 Delivery is `talosctl upgrade --image` per node, and that is where the risk
 story improves over both dead mechanisms: the failure surface moves from
@@ -288,10 +288,13 @@ regenerate before any future `apply-config` to a worker.
 
 ### iSCSI rollout plan (node-by-node)
 
-> **Blocked: do not run this plan.** The forked installer carries only
-> `iscsi-tools` and `qemu-guest-agent`. The nodes also run `util-linux-tools`
-> and `zfs`, which an upgrade to it would remove. Rebuild the fork with all four
-> first.
+> **Blocked: do not run this plan on the current nodes.** The
+> `v1.13.4-iscsi.1` installer it names carries only `iscsi-tools` and
+> `qemu-guest-agent`. The nodes also run `util-linux-tools` and `zfs`, which an
+> upgrade to it would remove. `v1.15.0-iscsi.1` carries all four, but a node can
+> only take it from `v1.14.9`. Once the workers are there, run the plan with
+> `v1.15.0-iscsi.1` and extension version `v0.2.0-jdwlabs.3` in place of the
+> versions below.
 
 Preconditions:
 
