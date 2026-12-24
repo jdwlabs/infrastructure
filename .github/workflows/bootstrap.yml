@@ -57,7 +57,7 @@ jobs:
     env:
       SOPS_VERSION: v3.13.3
       AGE_VERSION: v1.4.0
-      TALOS_VERSION: v1.14.5
+      TALOS_VERSION: v1.14.9
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-go@v7.1.0
@@ -97,7 +97,7 @@ jobs:
           sudo install -m 0755 age/age age/age-keygen /usr/local/bin/
 
           curl -fsSL "https://github.com/siderolabs/talos/releases/download/${TALOS_VERSION}/talosctl-linux-amd64" -o talosctl
-          echo "ff432b68986709e6b69c563a08a2ced4232d5196b0dccd6d2e783e9d714d7d7d  talosctl" | sha256sum -c -
+          echo "08a909d44f01b9e808734cef4d06c8968b98c4518af2a26f98bcbd21c7e112f8  talosctl" | sha256sum -c -
           sudo install -m 0755 talosctl /usr/local/bin/talosctl
 
       # Runs on a cache hit too, so a restored cache is proven executable
