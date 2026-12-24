@@ -196,7 +196,7 @@ func resolvePatchTemplate(role types.Role, patchDir, clusterDir string) (string,
 	}
 }
 
-// resolveNodePatch finds a per-node patch file (plain YAML, not Go template).
+// resolveNodePatch finds a per-node patch file.
 // Searches --patch-dir then clusters/<cluster>/patches/ for node-<vmid>.yaml.
 // Returns empty string if no per-node patch exists.
 func resolveNodePatch(vmid types.VMID, patchDir, clusterDir string) string {
@@ -308,12 +308,49 @@ func (nc *NodeConfig) baseConfigStale(baseConfig string) (bool, error) {
 // renderRolePatch resolves the role patch template through the override chain
 // and renders it with this node's template data.
 func (nc *NodeConfig) renderRolePatch(spec *types.NodeSpec) ([]byte, error) {
-	contract, err := versionContract(nc.cfg.TalosVersion)
+	data, err := nc.templateData(spec)
 	if err != nil {
 		return nil, err
 	}
 
-	data := templateData{
+	clusterDir := filepath.Join("clusters", nc.cfg.ClusterName)
+	tmplStr, _ := resolvePatchTemplate(spec.Role, nc.cfg.PatchDir, clusterDir)
+
+	return executePatch(tmplStr, data)
+}
+
+// renderNodePatch renders the per-node patch with the same data as the role
+// patch, so it can follow the config schema of the Talos version. It returns nil
+// when the node has no patch.
+func (nc *NodeConfig) renderNodePatch(spec *types.NodeSpec) ([]byte, error) {
+	clusterDir := filepath.Join("clusters", nc.cfg.ClusterName)
+	path := resolveNodePatch(spec.VMID, nc.cfg.PatchDir, clusterDir)
+	if path == "" {
+		return nil, nil
+	}
+
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read per-node patch: %w", err)
+	}
+	data, err := nc.templateData(spec)
+	if err != nil {
+		return nil, err
+	}
+	rendered, err := executePatch(string(raw), data)
+	if err != nil {
+		return nil, fmt.Errorf("per-node patch %s: %w", path, err)
+	}
+	return rendered, nil
+}
+
+func (nc *NodeConfig) templateData(spec *types.NodeSpec) (templateData, error) {
+	contract, err := versionContract(nc.cfg.TalosVersion)
+	if err != nil {
+		return templateData{}, err
+	}
+
+	return templateData{
 		Hostname:                spec.Name,
 		DefaultDisk:             nc.cfg.DefaultDisk,
 		DefaultNetworkInterface: nc.cfg.DefaultNetworkInterface,
@@ -324,11 +361,10 @@ func (nc *NodeConfig) renderRolePatch(spec *types.NodeSpec) ([]byte, error) {
 		UnattendedInstall:       contract.UnattendedInstallConfig(),
 		MultidocKubernetes:      contract.MultidocKubernetesConfigSupported(),
 		MultidocEtcd:            contract.EtcdMultidocConfig(),
-	}
+	}, nil
+}
 
-	clusterDir := filepath.Join("clusters", nc.cfg.ClusterName)
-	tmplStr, _ := resolvePatchTemplate(spec.Role, nc.cfg.PatchDir, clusterDir)
-
+func executePatch(tmplStr string, data templateData) ([]byte, error) {
 	tmpl, err := template.New("nodePatch").Parse(tmplStr)
 	if err != nil {
 		return nil, fmt.Errorf("parse template: %w", err)
@@ -364,14 +400,9 @@ func (nc *NodeConfig) TemplateHash(spec *types.NodeSpec) (string, error) {
 		return "", err
 	}
 
-	clusterDir := filepath.Join("clusters", nc.cfg.ClusterName)
-
-	var nodePatch []byte
-	if path := resolveNodePatch(spec.VMID, nc.cfg.PatchDir, clusterDir); path != "" {
-		nodePatch, err = os.ReadFile(path)
-		if err != nil {
-			return "", fmt.Errorf("read per-node patch: %w", err)
-		}
+	nodePatch, err := nc.renderNodePatch(spec)
+	if err != nil {
+		return "", err
 	}
 
 	// Base config may not exist yet (fresh checkout before hydration); hash it
@@ -435,8 +466,6 @@ func (nc *NodeConfig) Generate(spec *types.NodeSpec, outputDir string) (string, 
 		return "", err
 	}
 
-	clusterDir := filepath.Join("clusters", nc.cfg.ClusterName)
-
 	// Write patch to temp file
 	patchDir := filepath.Join(outputDir, ".patches")
 	if err := os.MkdirAll(patchDir, 0755); err != nil {
@@ -457,9 +486,17 @@ func (nc *NodeConfig) Generate(spec *types.NodeSpec, outputDir string) (string, 
 	// Build patch args - role template first, then optional per-node patch
 	patchArgs := []string{"--patch", "@" + patchFile}
 
-	nodePatchPath := resolveNodePatch(spec.VMID, nc.cfg.PatchDir, clusterDir)
-	if nodePatchPath != "" {
-		patchArgs = append(patchArgs, "--patch", "@"+nodePatchPath)
+	nodePatch, err := nc.renderNodePatch(spec)
+	if err != nil {
+		return "", err
+	}
+	if nodePatch != nil {
+		nodePatchFile := filepath.Join(patchDir, fmt.Sprintf("node-%d.yaml", spec.VMID))
+		if err := os.WriteFile(nodePatchFile, nodePatch, 0600); err != nil {
+			return "", fmt.Errorf("write per-node patch file: %w", err)
+		}
+		defer func() { _ = os.Remove(nodePatchFile) }()
+		patchArgs = append(patchArgs, "--patch", "@"+nodePatchFile)
 	}
 
 	// Apply patches using talosctl machineconfig patch
