@@ -78,14 +78,14 @@ and the two base-image digests in the extension workflow and its Dockerfile.
 > PR is a prompt, not an auto-rollout.
 
 **A merged Renovate PR does not upgrade anything.** It only moves the pins.
-As of this writing `terraform/terraform.tfvars.example` pins `v1.14.9`
+As of this writing `terraform/terraform.tfvars.example` pins `v1.15.0`
 while the live nodes run `v1.13.4` — that gap is normal and expected between
 the pin bump and the human rollout. Read the *live*
 value from the hydrated `terraform/terraform.tfvars`, not the example.
 
 The installer image is an Image Factory reference carrying a schematic ID,
 e.g. the scaling-test fixtures use
-`factory.talos.dev/nocloud-installer/b553b4a25d76e938fd7a9aaa7f887c06ea4ef75275e64f4630e6f8f739cf07df:v1.14.9`.
+`factory.talos.dev/nocloud-installer/b553b4a25d76e938fd7a9aaa7f887c06ea4ef75275e64f4630e6f8f739cf07df:v1.15.0`.
 Across a patch upgrade **only the tag moves** — the schematic ID stays the
 same, as recorded in the v1.12.13 → v1.13.4 bump (commit `576baff`):
 
@@ -112,6 +112,12 @@ to a 1.13 node is rejected. talops also refuses to generate when
 `talos_version` is newer than the `talosctl` on `PATH`, since that talosctl
 would silently emit the older schema. The worker `kubelet.extraMounts` entry for
 `/var/local` has no 1.14 counterpart and is not carried over.
+
+From 1.15 etcd follows the same rule: `cluster.etcd` becomes `EtcdMemberConfig`.
+A worker config generated at 1.15 also turns on
+`machine.features.trustdCheckExtKeyUsage`, and such a worker cannot refresh its
+Talos API certificate from an older trustd, so every control plane must run 1.15
+before any worker is given a 1.15 config.
 
 ## Preconditions — hard gates, all must pass
 
