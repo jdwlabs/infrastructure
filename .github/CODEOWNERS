@@ -1,8 +1,92 @@
-# Last matching pattern wins; keep the catch-all first.
-* @jdwillmsen
+# Last matching pattern wins.
+# No catch-all: docs, runbooks, the model audit and dependency bumps merge on CI
+# plus agent review, and risk tiers still route R3 changes to the owner.
 
-# Proxmox/Talos provisioning — changes reshape the physical cluster.
-/terraform/ @jdwillmsen
+# CI, the review rules (this file included), and published images.
+/.github/ @jdwillmsen
+/.coderabbit.yaml @jdwillmsen
+CODEOWNERS @jdwillmsen
+/renovate.json @jdwillmsen
+/.trivyignore @jdwillmsen
+/extensions/ @jdwillmsen
 
-# Cluster bootstrap sequence and secrets wiring.
-/bootstrap/ @jdwillmsen
+# Agent rules govern what agents may do here.
+AGENTS.md @jdwillmsen
+CLAUDE.md @jdwillmsen
+GEMINI.md @jdwillmsen
+.claude/ @jdwillmsen
+.codex/ @jdwillmsen
+.mcp.json @jdwillmsen
+*SKILL.md* @jdwillmsen
+
+# Infrastructure apply: Terraform, Talos config and patches, host provisioning.
+terraform/ @jdwillmsen
+*.tf @jdwillmsen
+*.tfvars @jdwillmsen
+*.tf.json @jdwillmsen
+*.tofu @jdwillmsen
+# Line endings here decide whether Terraform plans a VM replacement.
+/.gitattributes @jdwillmsen
+talos/ @jdwillmsen
+/clusters/ @jdwillmsen
+hostconverge* @jdwillmsen
+proxmox/ @jdwillmsen
+ansible/ @jdwillmsen
+cloud-init* @jdwillmsen
+provision*.sh @jdwillmsen
+provision-* @jdwillmsen
+**/systemd/system/ @jdwillmsen
+*.service.tmpl @jdwillmsen
+/scenarios/files/ @jdwillmsen
+/scenarios/**/*.sh @jdwillmsen
+
+# The talops code that changes live hosts or the cluster, or handles the vault.
+/bootstrap/cmd/ @jdwillmsen
+/bootstrap/internal/app/ @jdwillmsen
+/bootstrap/internal/discovery/ @jdwillmsen
+/bootstrap/internal/kubectl/ @jdwillmsen
+/bootstrap/internal/state/ @jdwillmsen
+/bootstrap/internal/upgrade/ @jdwillmsen
+/bootstrap/internal/vllm/ @jdwillmsen
+
+# Auth and secrets. The ignore files keep decrypted copies out of git.
+.sops.yaml @jdwillmsen
+.gitignore @jdwillmsen
+*.enc.yaml @jdwillmsen
+*.sops.* @jdwillmsen
+*.age @jdwillmsen
+*kubeconfig* @jdwillmsen
+*talosconfig* @jdwillmsen
+*secret* @jdwillmsen
+secrets/ @jdwillmsen
+auth/ @jdwillmsen
+*credential* @jdwillmsen
+*jwt* @jdwillmsen
+*oauth* @jdwillmsen
+rbac* @jdwillmsen
+*rolebinding* @jdwillmsen
+*role-binding* @jdwillmsen
+*clusterrole* @jdwillmsen
+*clusterissuer* @jdwillmsen
+sudoers* @jdwillmsen
+/bootstrap/internal/sshutil/ @jdwillmsen
+
+# Network: load balancer, NAT and firewall rules, cluster network policy.
+haproxy* @jdwillmsen
+udpnat/ @jdwillmsen
+*firewall* @jdwillmsen
+*networkpolic* @jdwillmsen
+*network-polic* @jdwillmsen
+*httproute* @jdwillmsen
+ingress*.yaml @jdwillmsen
+
+# Data, migrations and production config.
+*migration* @jdwillmsen
+migrations/ @jdwillmsen
+*.sql @jdwillmsen
+schema.prisma @jdwillmsen
+**/db/migrate/ @jdwillmsen
+*prd* @jdwillmsen
+prd/ @jdwillmsen
+*production* @jdwillmsen
+production/ @jdwillmsen
