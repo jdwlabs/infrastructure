@@ -32,8 +32,7 @@ example is `terraform/terraform.tfvars.example`) — mirrors the
 `talos_version`/`installer_image` split in
 [talos-upgrade.md](talos-upgrade.md#where-the-target-version-comes-from).
 Renovate owns the tracked pin via a dedicated custom manager in
-`renovate.json` (`kubernetes_version pin in Terraform tfvars and the
-scaling-test fixtures`), kept in its own group separate from the Talos group
+`renovate.json` (`kubernetes_version pin in Terraform tfvars`), kept in its own group separate from the Talos group
 by design:
 
 > The Kubernetes pin is deliberately kept out of the Talos group. A
@@ -42,8 +41,7 @@ by design:
 > prompt, not an auto-rollout.
 
 **The tracked pin runs ahead of the live cluster.**
-`terraform/terraform.tfvars.example` and the `scenarios/scaling_tests/*.tfvars`
-fixtures pin `v1.37.1`: the tracked pin says what new builds target, this
+`terraform/terraform.tfvars.example` pins `v1.37.1`: the tracked pin says what new builds target, this
 runbook says what the live cluster moves to next.
 
 **The live `terraform/terraform.tfvars` and `clusters/core/nodes/*.yaml`

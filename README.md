@@ -44,7 +44,7 @@ clusters/     Per-cluster runtime state created by talops (plaintext working fil
               gitignored; the SOPS+age encrypted vault is the shared source of truth)
 inference/    Serving definitions for hosts outside the cluster (vllm/serving.yaml) and
               the weekly model audit's configuration (vllm/audit.yaml)
-scenarios/    Step-by-step operational runbooks and scaling-test fixtures
+scenarios/    Step-by-step operational runbooks
 extensions/   Talos system extension image sources (extensions/iscsi-tools)
 docs/         Architecture and operations documentation
 Makefile      Top-level build, lint and test targets for talops
@@ -129,7 +129,7 @@ The licence allows noncommercial use only.
 - `terraform/` - Proxmox VM definitions on any Proxmox VE host, with Terraform state on S3-compatible storage declared in the backend block of `terraform/providers.tf`. Change `terraform/terraform.tfvars.example` (endpoint, API token, node names, CPU/RAM/disk, IP and MAC plan) and the backend block (bucket, endpoint, CA), or swap the backend. Delete the VM files for machines you do not have: `gpu-node.tf`, `haproxy-node.tf`, `devbox2-node.tf`, `dev-vm-node.tf`.
 - `bootstrap/` - The `talops` CLI: provision, reconcile, status, rolling upgrades and secret management for a Talos cluster described by `terraform.tfvars`. Change the cluster name, the Talos and Kubernetes pins, and the age recipients in `.sops.yaml`. Drop the `haproxy` and `vllm` subcommands if you do not run those two hosts.
 - SOPS+age vault pattern - Encrypted `*.enc.yaml` files in git with `talops secrets hydrate`, `seal`, `lock` and `add-device` around them. Reusable as-is; change which artifacts are vaulted and who holds keys, per `docs/secrets.md`.
-- `scenarios/` - Runbooks and scaling-test fixtures. They assume this lab's hardware, so read them as reference; `scenarios/scaling_tests/*.tfvars` are reusable Terraform fixtures if you rename the nodes.
+- `scenarios/` - Runbooks. They assume this lab's hardware, so read them as reference.
 - `inference/vllm/` - `serving.yaml` for a Quadlet-managed vLLM host plus the weekly `audit.yaml`. Change the model, the host and the audit settings, or drop `talops vllm` entirely.
 
 ## Docs
@@ -141,7 +141,7 @@ The licence allows noncommercial use only.
 - [Talos upgrade](docs/talos-upgrade.md) and [Kubernetes upgrade](docs/k8s-upgrade.md)
 - [vLLM serving](docs/vllm-serving.md)
 - [Terraform layer](terraform/README.md) - why the `lifecycle` guards exist
-- [Runbooks and scaling tests](scenarios/)
+- [Runbooks](scenarios/)
 
 ## Demo
 
