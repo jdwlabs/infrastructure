@@ -56,22 +56,19 @@ These pins move together and must agree before any node is touched:
   (untracked; the tracked example is `terraform/terraform.tfvars.example`).
 - `TALOS_VERSION` in `.github/workflows/bootstrap.yml`, which is the
   talosctl version CI installs.
-- The `talos_version` and `installer_image` in every
-  `scenarios/scaling_tests/*.tfvars` fixture.
 - `TALOS_VERSION` and `INSTALLER_TAG` in `.github/workflows/extension-image.yml`,
   plus the image digests that must match it (each `STOCK_EXTENSION_IMAGES` entry
   and the `FROM` line of `extensions/iscsi-tools/Dockerfile`; the workflow
   fails the build when they disagree with the Image Factory list and prints the
   expected value).
 
-Renovate moves every version pin above (tfvars, the example, the scaling
-fixtures, `TALOS_VERSION` in both workflows, and `INSTALLER_TAG`, which keeps
+Renovate moves every version pin above (tfvars, the example, `TALOS_VERSION` in both workflows, and `INSTALLER_TAG`, which keeps
 its `-iscsi.<n>` suffix) in a single PR so the target moves atomically. It
 cannot re-derive the values that travel with the version;
 [add them by hand](#values-renovate-cannot-update).
 `renovate.json` states the intent explicitly:
 
-> All Talos pins (tfvars, tfvars.example, scaling-test fixtures, CI talosctl
+> All Talos pins (tfvars, tfvars.example, CI talosctl
 > install, extension workflow) are grouped into one PR so the cluster target
 > version moves atomically. Talos upgrades are applied by a human runbook — the
 > PR is a prompt, not an auto-rollout.
@@ -83,7 +80,7 @@ the pin bump and the human rollout. Read the *live*
 value from the hydrated `terraform/terraform.tfvars`, not the example.
 
 The live nodes run an Image Factory installer, a reference carrying a schematic
-ID, which the scaling-test fixtures also use (the tracked example names the
+ID (the tracked example names the
 forked installer instead; see [Path from 1.13 to 1.15](#path-from-113-to-115)):
 `factory.talos.dev/nocloud-installer/b553b4a25d76e938fd7a9aaa7f887c06ea4ef75275e64f4630e6f8f739cf07df:v1.15.0`.
 Across a patch upgrade **only the tag moves** — the schematic ID stays the
@@ -626,8 +623,8 @@ Stated explicitly so nobody treats them as established fact:
   wipes EPHEMERAL takes replica data with it, and rely on gate 6.
 - **The live `installer_image` value** could not be read: `terraform.tfvars`
   is untracked and the vault was not hydrated while writing this. The
-  schematic ID quoted above comes from the `scenarios/scaling_tests/`
-  fixtures, which may lag the live value. Read the live one before upgrading.
+  schematic ID quoted above may lag the live value. Read the live one before
+  upgrading.
 - **Etcd leader placement.** Upgrading by ascending VMID takes no account of
   which member is leader; leadership simply re-elects when the leader
   reboots. Whether stepping down first is worth the extra step here is
