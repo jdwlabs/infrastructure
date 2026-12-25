@@ -385,7 +385,8 @@ the load balancer too.
    ```
    kubectl drain talos-lx0-6a4 --ignore-daemonsets --delete-emptydir-data \
      --force --timeout=360s        # expect it to fail on the PDB-bound pods
-   kubectl get clusters.postgresql.cnpg.io -A    # INSTANCES column
+   kubectl get clusters.postgresql.cnpg.io -A \
+     -o custom-columns=NAMESPACE:.metadata.namespace,CLUSTER:.metadata.name,WANTED:.spec.instances,RUNNING:.status.instances
    kubectl get pods -A -l cnpg.io/podRole=instance \
      --field-selector spec.nodeName=talos-lx0-6a4 -L cnpg.io/cluster
    ```
@@ -393,7 +394,7 @@ the load balancer too.
    names from an earlier restart:
 
    - **Empty list:** nothing to delete.
-   - **A pod whose cluster has `INSTANCES` 1:** delete it, using the namespace
+   - **A pod whose cluster shows 1 for both counts:** delete it, using the namespace
      and name from the list. A direct delete is not checked against a PDB and
      still gives Postgres a clean checkpoint.
    - **A `platform-postgresql-cluster-prd` pod:** do not delete it. That
