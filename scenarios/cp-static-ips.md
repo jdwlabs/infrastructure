@@ -56,8 +56,10 @@ patch must always encode the address the node currently holds.
    three CP configs drifted; regenerate via talops or
    `talosctl machineconfig patch clusters/core/secrets/control-plane.yaml ...`),
    then diff old vs new node YAML: the only delta must be the
-   `machine.network` stanza (dhcp false, address, route, nameservers). Any
-   other delta → stop and investigate before applying.
+   `machine.network` stanza (dhcp false, address, route) and DNS, which is
+   `machine.network.nameservers` below Talos 1.14 and a `ResolverConfig`
+   document from 1.14 on. Any other delta → stop and investigate before
+   applying.
 
 ## Sequence — one node at a time: cp-01 → cp-02 → cp-03
 
