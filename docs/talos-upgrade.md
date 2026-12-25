@@ -135,6 +135,11 @@ multi-document kinds (`UnattendedInstallConfig`, `KubeletConfig`,
 `KubeAPIServerConfig`, `KubeAuthenticationConfig`, `KubeNodeConfig`, ...),
 which a node below 1.14 cannot decode.
 
+DNS in the per-node patches follows the same rule: `nameservers` becomes a
+`ResolverConfig` document. Your checkout's `clusters/core/patches/` must do this
+before you regenerate control-plane configs at 1.14 or later, or they fail
+validation.
+
 So the order matters: upgrade every node to 1.14 first, and only then regenerate
 and apply configs with `talos_version` at 1.14 — applying a 1.14-schema config
 to a 1.13 node is rejected. talops also refuses to generate when
