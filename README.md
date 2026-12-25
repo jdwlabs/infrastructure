@@ -92,7 +92,7 @@ state lives in a remote S3 (MinIO) backend; its credentials are vaulted in
 
 ```
 talops up                    Provision VMs + bootstrap cluster
-talops down                  Drain + destroy cluster
+talops down                  Drain + destroy cluster (do not run on the shared state, see terraform/README.md)
 talops bootstrap             Initial cluster deployment
 talops reconcile             Reconcile cluster with terraform.tfvars
 talops reconcile --plan      Preview changes without applying

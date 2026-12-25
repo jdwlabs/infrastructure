@@ -192,20 +192,25 @@ replaces them on purpose. Nor does this survive deleting the resource block or
 its `.tf` file, and it stops nothing done in Proxmox itself.
 
 **`talops down` drains every node before Terraform refuses it.** Do not run it
-against this state. If it has run, `kubectl uncordon` each node. To tear down
-only the Talos nodes, read the plan of a targeted destroy:
+against this state: it leaves every node cordoned, and the drain deletes data in
+`emptyDir` volumes for good. If it has run, `kubectl uncordon` each node.
 
-```sh
-terraform destroy \
-  -target=proxmox_virtual_environment_vm.controlplane \
-  -target=proxmox_virtual_environment_vm.worker
-```
+`talops up` also acts first: it drains and resets nodes that left the tfvars
+before it plans. Run `terraform plan` yourself beforehand, and do not start it
+if the plan is refused.
+
+The Talos nodes are not protected. Destroying them deletes etcd and the
+Longhorn volumes on the workers' disks.
+
+When a refused plan blocks urgent work on another resource, plan and apply that
+one with `-target`.
 
 To destroy or replace a protected machine on purpose:
 
 1. Back up whatever on its disk you need.
 2. On a branch, delete the `prevent_destroy = true` line from that resource and
-   leave `ignore_changes` in place. For HAProxy the line covers every instance.
+   leave `ignore_changes` in place, then run `terraform fmt`. For HAProxy the
+   line covers every instance.
 3. Plan with `-target` on that machine, adding `-replace` if rebuilding it, and
    read the plan before applying.
 4. Restore the line as soon as the apply lands.
