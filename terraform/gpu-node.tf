@@ -151,6 +151,7 @@ resource "proxmox_virtual_environment_vm" "gpu_inference" {
   # template edit replaces the VM, and plan/apply would do so silently; CI
   # only runs validate.
   lifecycle {
-    ignore_changes = [initialization[0].user_data_file_id]
+    prevent_destroy = true
+    ignore_changes  = [initialization[0].user_data_file_id]
   }
 }

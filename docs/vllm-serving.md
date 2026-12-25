@@ -707,7 +707,10 @@ against it.
 ## Rebuild
 
 Recovering from a full VM loss (or a deliberate Terraform `-replace`) is
-three steps, not one. The two Terraform mechanisms below are separate and
+three steps, not one. Terraform refuses the `-replace` until the VM's
+`prevent_destroy` line is removed
+([terraform/README.md](../terraform/README.md#machines-terraform-may-not-destroy)).
+The two Terraform mechanisms below are separate and
 easy to conflate — one governs whether a config change reaches the running
 VM at all, the other governs whether the GPU-host cloud-init snippet is ever
 used:
