@@ -110,7 +110,8 @@ resource "proxmox_virtual_environment_vm" "devbox2" {
   # operator is using it to drive a change to the other box. See the HAProxy
   # VM for the mechanism and the reboot caveat.
   lifecycle {
-    ignore_changes = [initialization[0].user_data_file_id]
+    prevent_destroy = true
+    ignore_changes  = [initialization[0].user_data_file_id]
   }
 }
 

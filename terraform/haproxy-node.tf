@@ -179,7 +179,8 @@ resource "proxmox_virtual_environment_vm" "haproxy" {
   # it at the VM's next boot, whenever that turns out to be. The second is only
   # safe if that boot is part of the plan.
   lifecycle {
-    ignore_changes = [initialization[0].user_data_file_id]
+    prevent_destroy = true
+    ignore_changes  = [initialization[0].user_data_file_id]
   }
 }
 

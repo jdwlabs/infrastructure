@@ -133,7 +133,8 @@ resource "proxmox_virtual_environment_vm" "dev_vm" {
   # the snippet still reaches the guest across a reboot even though this
   # guard keeps the VM itself intact.
   lifecycle {
-    ignore_changes = [initialization[0].user_data_file_id]
+    prevent_destroy = true
+    ignore_changes  = [initialization[0].user_data_file_id]
   }
 }
 

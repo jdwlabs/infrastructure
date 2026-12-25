@@ -87,7 +87,8 @@ exists. Nothing fails at apply time. It fails at the next `qm start`.
 
 So whenever `*_name` or `*_snippet_datastore` moves for a VM that is already
 built, the snippet rename is not a self-contained change. Either rebuild the
-VM deliberately:
+VM deliberately (a [protected machine](#machines-terraform-may-not-destroy) needs
+its guard removed first):
 
 ```sh
 terraform plan -target=proxmox_virtual_environment_vm.<vm> \
@@ -166,6 +167,51 @@ sequences the two applies around that window, and
 `tests/haproxy.tftest.hcl` pins the standalone snippet's digest so a change
 that would replace it on a live standalone load balancer fails CI instead of
 arriving as a surprise in a plan.
+
+## Machines Terraform may not destroy
+
+devbox, devbox2, the HAProxy VMs and the GPU VM carry
+`prevent_destroy = true`. Their disks hold data that lives nowhere else in this
+repository, and they share one state with the Talos nodes. Terraform refuses any
+plan that would destroy one, and the whole plan fails, so nothing else in it is
+applied either. That covers:
+
+- `terraform destroy`, `talops infra destroy` and `talops down`, with or
+  without `--force`
+- `-replace`, and a tainted VM (after a failed create, check the machine, then
+  `terraform untaint <address>`)
+- a change that forces replacement: `vm_id`, `node_name` (unless it follows a
+  migration the VM has already made), a cloud-init `vendor_data_file_id`,
+  `network_data_file_id` or `meta_data_file_id`, `initialization.type`, or the
+  GPU VM's `efi_disk.type`
+- dropping or renaming an entry in `haproxy_vms`, including by planning with a
+  tfvars file that lacks it
+
+Snippets and images are not protected, because a template edit or an image roll
+replaces them on purpose. Nor does this survive deleting the resource block or
+its `.tf` file, and it stops nothing done in Proxmox itself.
+
+**`talops down` drains every node before Terraform refuses it.** Do not run it
+against this state. If it has run, `kubectl uncordon` each node. To tear down
+only the Talos nodes, read the plan of a targeted destroy:
+
+```sh
+terraform destroy \
+  -target=proxmox_virtual_environment_vm.controlplane \
+  -target=proxmox_virtual_environment_vm.worker
+```
+
+To destroy or replace a protected machine on purpose:
+
+1. Back up whatever on its disk you need.
+2. On a branch, delete the `prevent_destroy = true` line from that resource and
+   leave `ignore_changes` in place. For HAProxy the line covers every instance.
+3. Plan with `-target` on that machine, adding `-replace` if rebuilding it, and
+   read the plan before applying.
+4. Restore the line as soon as the apply lands.
+
+To stop managing a VM while keeping it running, use `terraform state rm`
+instead; the guard does not apply to it.
 
 ## Clearing the devbox snippet's line-ending drift
 

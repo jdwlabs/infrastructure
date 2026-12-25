@@ -568,7 +568,9 @@ while :; do printf '%s ' "$(date +%T.%N | cut -c1-12)"; curl -sk -m1 -o /dev/nul
 
 Valid from step 3 (the apply) to step 7. `haproxy-1` is untouched apart from the
 snippet replacement of trap 1; it still holds `.199` and nothing depends on
-`haproxy-2`.
+`haproxy-2`. Step 4's plan destroys a VM, so it is refused until the HAProxy VM's
+`prevent_destroy` line is removed
+([terraform/README.md](../terraform/README.md#machines-terraform-may-not-destroy)).
 
 1. `ssh haproxy-admin@$B 'sudo systemctl disable --now keepalived'`, then
    `ssh root@pve1 'qm shutdown 113'`.
@@ -594,7 +596,9 @@ snippet replacement of trap 1; it still holds `.199` and nothing depends on
 Only `haproxy-1` can be the standalone one without also moving Tailscale and the
 gateway forward. Before step 3 the abort line in step 1 is enough; from step 3 to
 step 7 use "Abort before step 8"; between step 8 and step 10 use the step 9
-rollback. After step 10 use this:
+rollback. After step 10 use this. Step 4's plan is refused until the HAProxy VM's
+`prevent_destroy` line is removed
+([terraform/README.md](../terraform/README.md#machines-terraform-may-not-destroy)).
 
 1. Make `haproxy-1` the holder (move the address by hand, above). It already is
    after step 13.
