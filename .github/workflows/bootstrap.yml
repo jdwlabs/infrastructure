@@ -6,6 +6,9 @@ name: Bootstrap
 # that can turn a patch key invalid, so it has to run this workflow even
 # though nothing under bootstrap/ moved.
 #
+# clusters/core/patches/** is in scope because internal/talos renders each
+# committed node patch and validates the result.
+#
 # This workflow's own path is in scope too, for the same reason every path
 # above is: the checksum-pinned tool installs and cache logic below only get
 # exercised by editing this file, so an edit that doesn't also touch
@@ -21,6 +24,7 @@ on:
     paths:
       - 'bootstrap/**'
       - 'inference/vllm/**'
+      - 'clusters/core/patches/**'
       - 'terraform/terraform.tfvars.example'
       - '.github/workflows/bootstrap.yml'
       - '.github/workflows/model-audit.yml'
@@ -29,6 +33,7 @@ on:
     paths:
       - 'bootstrap/**'
       - 'inference/vllm/**'
+      - 'clusters/core/patches/**'
       - 'terraform/terraform.tfvars.example'
       - '.github/workflows/bootstrap.yml'
       - '.github/workflows/model-audit.yml'
