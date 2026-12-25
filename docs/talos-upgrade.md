@@ -230,16 +230,15 @@ talosctl -n <ip> get extensions
 
 ## Sequence — control planes first, one node at a time
 
-Order: **control planes ascending by VMID (200 → 201 → 202), then workers
-ascending by VMID (300 → 301 → 302 → 303 → 304)**.
+Order: **control planes ascending by VMID (200 → 201 → 202), then workers, the
+ones with the fewest [drain blockers](#find-what-a-drain-will-hit) first and the
+one running the Minecraft server last**.
 
-This ordering is not arbitrary — it is the plan
-[`talops upgrade`](#automating-the-sequence-with-talops-upgrade) builds in
-`buildUpgradePlan`: control planes sorted by VMID, then workers sorted by
-VMID, with per-node gates between. Control planes go
-first so the control plane is running the new version before any worker
-kubelet is; a worker that comes back on a newer Talos than its control plane
-is the skew direction Talos does not support.
+[`talops upgrade`](#automating-the-sequence-with-talops-upgrade) orders workers
+by VMID instead and does not drain them safely, so use it for control planes
+only. Control planes go first so the control plane is running the new version
+before any worker kubelet is; a worker that comes back on a newer Talos than its
+control plane is the skew direction Talos does not support.
 
 > Note the contrast with the VXLAN `EthernetConfig` rollout in
 > [OPERATIONS.md](OPERATIONS.md), which goes **workers first**. That is a
@@ -284,29 +283,186 @@ Never touch two nodes in the same pass. Quorum must stay >= 2/3 throughout.
 
 ### Per worker W (node N, IP X)
 
+**This procedure has not been tested.** It was written from Talos, Longhorn and
+CloudNativePG source and from read-only checks of the cluster. No drain, replica
+change or upgrade has been run with it. Try the first drain on a worker with no
+blockers, without upgrading, then `kubectl uncordon` it.
+
+Drain with `kubectl` yourself and upgrade only after the drain exits 0.
+`talosctl upgrade` installs the new image **before** its own drain (read in
+client v1.13.8), so a blocked drain there leaves the image installed and the node
+cordoned.
+
+#### Find what a drain will hit
+
+Run these again before every worker. Pods and replicas move.
+
+```bash
+N=<node>
+
+# Volumes whose every healthy replica is on this node. Each one blocks the drain.
+kubectl -n longhorn-system get replicas.longhorn.io -o json | jq -r --arg n "$N" '
+  [.items[] | select(.spec.healthyAt != "" and .spec.failedAt == "")]
+  | group_by(.spec.volumeName)[] | select(all(.[]; .spec.nodeID == $n))
+  | .[0].spec.volumeName'
+
+# Databases: size of each cluster, then where every primary and replica runs.
+kubectl get clusters.postgresql.cnpg.io -A \
+  -o custom-columns='NS:.metadata.namespace,NAME:.metadata.name,INSTANCES:.spec.instances'
+kubectl get pods -A -l cnpg.io/cluster -L cnpg.io/instanceRole -o wide
+
+# Game servers. Some are pinned to their node and stay down until it returns.
+kubectl get pods -A --field-selector spec.nodeName="$N" | grep bedrock
+```
+
+#### Memory check
+
+Run it before the drain, again after it, and while volumes rebuild. After the
+drain, wait 5 minutes and put `5m` in place of `15m` in the query, so that older
+samples do not hide what changed. The workers that would receive the pods are all
+the others.
+
+```bash
+kubectl top nodes
+kubectl get --raw "/api/v1/namespaces/monitoring/services/platform-kube-prometheus-s-prometheus:9090/proxy/api/v1/query?query=rate(node_vmstat_pgmajfault%5B15m%5D)" |
+  jq -r '.data.result[] | "\(.metric.instance) \(.value[1])"'
+```
+
+Stop if a receiving worker reads **90% memory or more**, or **more than 20 major
+page faults per second**. The scheduler places pods by their requests, not by
+what is in use, so a node with free requests can still be out of memory. The
+percentage is measured against allocatable and includes the operating system, so
+it reads high; the 4G workers have been seen at 90–100% in normal running. Page
+faults show real pressure: the small workers are mostly under 10, one of them can
+briefly pass 20, and one that stalled read over 200. If only the fault rate trips
+the check, run it again after 15 minutes before asking the owner. If Prometheus is down because its pod is moving, read
+`talosctl -n <ip> read /proc/vmstat | grep pgmajfault` twice, a minute apart,
+and divide the difference by 60.
+
+Before the drain, do not go around a stop: free memory first, or ask the owner.
+After it, stop before the next step or worker and ask.
+
+#### Steps
+
 1. Re-verify gates 3 (etcd 3/3) and 6 (Longhorn healthy, rebuild headroom
-   live).
-2. **HUMAN**: `talosctl -n X upgrade --image <installer-image>:<target-tag>`
-   — the built-in drain cordons and evicts before reboot.
-3. Wait for the node to return: `talosctl -n X version` on the new tag,
-   `kubectl get nodes` Ready.
-4. Uncordon if talosctl left it cordoned: `kubectl uncordon N`. Confirm with
-   `kubectl get node N` (no `SchedulingDisabled`).
-5. Re-check the VXLAN offloads exactly as in CP step 4, and run the
-   cross-node TCP verification from
-   [OPERATIONS.md](OPERATIONS.md) — **both directions**, since the fault is
-   sender-side.
-6. **Wait for Longhorn to fully heal before the next worker**:
-   `kubectl -n longhorn-system get volumes.longhorn.io` all Healthy, no
-   rebuilding replicas. `talops upgrade` treats this gate as fatal rather
-   than advisory — it aborts the whole run with "longhorn volumes degraded
-   after upgrading <ip>". Do the same by hand.
+   live), that no node is cordoned, every Vault pod is unsealed and every
+   database cluster has all instances ready. If not, fix that first.
+2. Run the memory check.
+3. Check that the pods fit by request and pod count
+   (`kubectl describe node <other-worker>`, under "Allocated resources"). A pod
+   that fits nowhere does not block the drain; it stays `Pending` until the node
+   is back. Get the owner's agreement to that outage before draining.
+4. If N runs the **primary** of a database cluster with several instances,
+   cordoning N switches the primary to a replica, with a short write pause. Any
+   ready replica on another node may be picked. If one of them is on a worker
+   that fails the memory check, stop and ask the owner. If a replica also runs on
+   N, the switchover waits until it is ready elsewhere. If all instances are on
+   N, first ask the owner to spread them.
+5. For each volume the first command listed, add a second replica:
+
+   ```bash
+   kubectl -n longhorn-system patch volumes.longhorn.io <volume> \
+     --type=merge -p '{"spec":{"numberOfReplicas":2}}'
+   kubectl -n longhorn-system get replicas.longhorn.io -l longhornvolume=<volume> \
+     -o custom-columns='NODE:.spec.nodeID,HEALTHY:.spec.healthyAt,FAILED:.spec.failedAt'
+   ```
+
+   Continue only when both are healthy **on different nodes**. Soft
+   anti-affinity is on, so Longhorn may put them together; if it does, set the
+   count back to 1, wait for one replica, and ask the owner.
+6. **HUMAN**: if N runs the Minecraft server, players are cut off. At the time
+   the owner agreed, stop the server, take a backup and wait for it to complete:
+
+   ```bash
+   kubectl -n jdwillmsen-prd scale statefulset \
+     jdwillmsen-minecraft-fwb-prd-minecraft-bedrock --replicas=0
+   kubectl -n jdwillmsen-prd wait --for=delete --timeout=5m \
+     pod/jdwillmsen-minecraft-fwb-prd-minecraft-bedrock-0
+   B=pre-drain-$(date -u +%m%d-%H%M)
+   kubectl -n jdwillmsen-prd create job "$B" \
+     --from=cronjob/jdwillmsen-minecraft-fwb-prd-backup
+   kubectl -n jdwillmsen-prd wait --for=condition=complete --timeout=20m "job/$B"
+   ```
+
+   If the backup does not complete, [give up](#giving-up). Other game servers
+   pinned to N stay down until it returns.
+7. **HUMAN**:
+
+   ```bash
+   kubectl drain N --ignore-daemonsets --delete-emptydir-data --timeout=300s
+   ```
+
+   - A single-instance database pod blocks this. After the first attempt, delete
+     each one that runs on N and whose cluster has 1 instance, with
+     `kubectl delete pod -n <namespace> <pod>`, **without** `--grace-period` (a
+     short one can kill Postgres mid-shutdown), then drain again.
+   - If a multi-instance primary is still on N while its replicas move or the
+     switchover runs, wait until all instances are ready and drain again. Never
+     delete it. If an instance stays `Pending`, [give up](#giving-up).
+   - 300s can be too short for a healthy drain: some pods have 10 to 30 minutes
+     to shut down. If it times out with pods still `Terminating`, wait and run it
+     again. For anything else, [give up](#giving-up).
+
+   Do not upgrade until the drain exits 0. Never delete a Longhorn disruption
+   budget or instance-manager; a budget showing 0 allowed disruptions before the
+   cordon is normal. Then run the memory check, and confirm with
+   `kubectl get clusters.postgresql.cnpg.io -A` where each primary is now.
+8. **HUMAN**: `talosctl -n X upgrade --image <installer-image>:<target-tag>`.
+9. Wait for the node to return: `talosctl -n X version` on the new tag,
+   `kubectl get nodes` Ready, extensions unchanged
+   (`talosctl -n X get extensions`). If any of these is still wrong after 10
+   minutes, [give up](#giving-up).
+10. `kubectl uncordon N` if it is still cordoned. Re-check the VXLAN offloads
+    exactly as in CP step 4, and run the cross-node TCP verification from
+    [OPERATIONS.md](OPERATIONS.md) — **both directions**, since the fault is
+    sender-side. Then start a server stopped in step 6 (`--replicas=1`).
+11. **Wait for Longhorn to fully heal**:
+    `kubectl -n longhorn-system get volumes.longhorn.io` all Healthy, no
+    rebuilding replicas, every Vault pod unsealed and every database cluster
+    ready. A volume raised in step 5 must read `healthy` with **both** replicas
+    `running`: the copy on the rebooted node can be stale until it has rebuilt.
+    Run the memory check while you wait. If this is not so after 30 minutes, stop
+    and ask.
+
+    ```bash
+    kubectl -n longhorn-system get volumes.longhorn.io <volume>
+    kubectl -n longhorn-system get replicas.longhorn.io -l longhornvolume=<volume> \
+      -o custom-columns='NODE:.spec.nodeID,STATE:.status.currentState,HEALTHY:.spec.healthyAt,FAILED:.spec.failedAt'
+    ```
+
+12. Only then set each raised replica count back to 1:
+
+    ```bash
+    kubectl -n longhorn-system patch volumes.longhorn.io <volume> \
+      --type=merge -p '{"spec":{"numberOfReplicas":1}}'
+    ```
+
+    Longhorn removes the extra replica itself. Wait until one remains, `running`,
+    with its volume `healthy`, before the next worker. If two remain after 10
+    minutes, stop and ask; do not delete one by hand.
+
+#### Giving up
+
+In each case do not start another worker.
+
+- **Before step 8**, or step 8 failed: `kubectl uncordon N`, start a server
+  stopped in step 6, then do steps 11 and 12. If the backup in step 6 failed,
+  tell the owner and ask before trying again. If step 8 got as far as installing
+  the image, tell the owner: it may boot at the next restart.
+- **The node is wrong or not Ready after step 8**: `talosctl -n X rollback`,
+  then steps 10 to 12. If the Talos API does not answer, or the node is not Ready
+  10 minutes after the rollback, stop and ask; see
+  [Rollback and recovery](#rollback-and-recovery).
 
 ## Automating the sequence with `talops upgrade`
 
 `talops upgrade` runs the per-node loop above through the Talos and
 Kubernetes APIs. It changes live nodes, so the same rule applies as for
 `talosctl upgrade`: a human runs it; an agent runs only `--plan`.
+
+**Do not run it against a worker that is not already drained.** It only cordons.
+The node then drains itself for up to 5 minutes and **reboots even if evictions
+were refused** (read in Talos v1.13.4 source, untested).
 
 ```bash
 talops upgrade --plan                       # per-node action list, changes nothing
@@ -319,8 +475,8 @@ It refuses to run before bootstrap has completed and takes the target from
 `installer_image` in tfvars unless `--image` is given, and refuses an image
 without a tag, since the tag is how it recognises a finished reboot. `--plan` (or the global
 `--dry-run`) queries each node's version and logs the action it would take.
-Without `--auto-approve` it asks before the first node. For each node, in the
-order above, it:
+Without `--auto-approve` it asks before the first node. For each node,
+control planes then workers, each by VMID, it:
 
 1. Skips the node when it already reports the target image's tag. Only the
    tag is compared, so a schematic change at the same Talos version is
@@ -336,7 +492,7 @@ order above, it:
 6. Control planes: waits up to 10 minutes for the upgraded node's own etcd
    member list to show every control plane.
 7. Waits up to 10 minutes for the node to be Ready.
-8. Workers: uncordons, then runs the Longhorn gate (worker step 6). The gate
+8. Workers: uncordons, then runs the Longhorn gate (worker step 11). The gate
    fails closed: it passes only when no volume is `degraded` or `faulted`
    (a detached volume reports `unknown` and does not count) or the Longhorn
    CRD does not exist, and kubectl errors that persist until the timeout
@@ -569,8 +725,9 @@ Ordered cheapest to most invasive.
   worker.
 - Cross-node pod TCP fails while ICMP passes → the VXLAN offload settings did
   not re-land; fix before continuing.
-- Drained worker's pods stuck Pending → uncordon, investigate capacity before
-  resuming (pve2/3/4 workers are the 4G ones).
+- Drained worker's pods stuck Pending, beyond the outage the owner agreed to →
+  uncordon, investigate capacity before resuming (pve2/3/4 workers are the 4G
+  ones).
 
 ## Out of scope
 
@@ -593,12 +750,9 @@ Stated explicitly so nobody treats them as established fact:
 - **`talops upgrade` has never run against this cluster.** Its gates are
   covered by unit tests against fakes only. Rehearse it on cp-01 alone with
   `--nodes` before trusting a full run.
-- **Whether a node drains itself during the upgrade.** `talops upgrade` only
-  cordons workers; it does not evict pods the way `talosctl upgrade --drain`
-  does. Whether the node's own upgrade sequence drains before rebooting was
-  not confirmed for v1.13/v1.14 — until it is, drain by hand
-  (`kubectl drain N --ignore-daemonsets --delete-emptydir-data`) before
-  running it against a worker if pods must move gracefully.
+- **The node drains itself during a `talops upgrade`, but not safely.** Read in
+  Talos v1.13.4 source, not tested: after 5 minutes it stops the remaining pods
+  and reboots even if their eviction was refused.
 - **No previous Talos upgrade of this cluster is recorded in the repo.** The
   v1.12.13 → v1.13.4 bump (`576baff`) moved pins only; its message says live
   node configs "are untracked and updated operationally during preflight".

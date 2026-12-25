@@ -315,12 +315,12 @@ Preconditions:
   `cd bootstrap && go build -buildvcs=false -o build/ ./...`.
 - Pick a canary worker with **no** attached iSCSI volume, or drain the one it
   has first. `talosctl -n <worker-ip> ls /var/lib/iscsi/nodes` lists what is
-  attached; an empty or missing directory means the node is free. Draining a
-  worker that carries Longhorn replicas needs Longhorn's own eviction first —
-  set `evictionRequested: true` and `allowScheduling: false` on the
-  `nodes.longhorn.io` object, wait for replicas to relocate, then cordon and
-  drain; a plain drain is blocked by the instance-manager PDB. This procedure
-  is proven on this cluster.
+  attached; an empty or missing directory means the node is free. Drain it with
+  the "Per worker" steps in [talos-upgrade.md](talos-upgrade.md), which have not
+  been tested. Once a node is cordoned, Longhorn removes its instance-manager
+  disruption budget when no volume is attached there and every replica on it has
+  a healthy copy elsewhere, so replicas do not need to be evicted first, except
+  a volume with a single replica: see step 5 there.
 - Control-plane nodes are deliberately out of scope. They attach no iSCSI
   volumes — `/var/lib/iscsi/nodes` does not exist on any of them — and they
   stay on the Image Factory installer. Running workers on the forked installer

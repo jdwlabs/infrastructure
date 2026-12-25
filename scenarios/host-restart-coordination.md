@@ -401,7 +401,7 @@ the load balancer too.
      cluster has replicas and should have drained by itself; find out why it
      did not before going on.
    ```
-   kubectl delete pod -n <namespace> <pod> --grace-period=60
+   kubectl delete pod -n <namespace> <pod>
    kubectl get pods -A --field-selector spec.nodeName=talos-lx0-6a4 | grep -v Completed
                                             # DaemonSets + instance-managers only
    ```
