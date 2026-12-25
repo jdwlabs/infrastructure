@@ -17,5 +17,14 @@ machine:
         routes:
           - network: 0.0.0.0/0
             gateway: 192.168.1.254
+{{- /* Base configs from 1.14 carry a ResolverConfig, which rejects the v1alpha1 field. */}}
+{{- if not .MultidocResolver }}
     nameservers:
       - 192.168.1.254
+{{- else }}
+---
+apiVersion: v1alpha1
+kind: ResolverConfig
+nameservers:
+  - address: 192.168.1.254
+{{- end }}

@@ -71,6 +71,9 @@ type templateData struct {
 	// MultidocEtcd is separate because etcd moved to its own document a
 	// release after the Kubernetes components did.
 	MultidocEtcd bool
+	// MultidocResolver gates the per-node DNS settings on whether the base
+	// config carries a ResolverConfig document.
+	MultidocResolver bool
 }
 
 // versionContract parses cfg's Talos version the way `talosctl gen config`
@@ -361,6 +364,7 @@ func (nc *NodeConfig) templateData(spec *types.NodeSpec) (templateData, error) {
 		UnattendedInstall:       contract.UnattendedInstallConfig(),
 		MultidocKubernetes:      contract.MultidocKubernetesConfigSupported(),
 		MultidocEtcd:            contract.EtcdMultidocConfig(),
+		MultidocResolver:        contract.HostDNSMultidocConfig(),
 	}, nil
 }
 
