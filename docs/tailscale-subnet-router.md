@@ -184,8 +184,10 @@ Then confirm nothing was exposed in the process. Failure is the success
 condition on all four ports:
 
 ```bash
+ip=$(dig +short jdwlabs.com @1.1.1.1 | tail -n1); [[ $ip =~ ^([0-9]+\.){3}[0-9]+$ ]] || ip=
+echo "sweeping ${ip:?lookup failed}" &&
 for p in 6443 50000 22 9000; do
-  timeout 5 bash -c "</dev/tcp/<WAN-IP>/${p}" 2>/dev/null \
+  timeout 5 bash -c "</dev/tcp/${ip}/${p}" 2>/dev/null \
     && echo "${p} OPEN - investigate" || echo "${p} refused"
 done
 ```

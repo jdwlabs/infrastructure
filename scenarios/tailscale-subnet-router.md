@@ -43,7 +43,7 @@ but never touches the VM, the router, or Talos itself.
   LAN (a phone hotspot is enough), with **no** local `hosts` entry or
   `--server` override shortcutting `cluster.jdwlabs.com` — that's the device
   every verification command below runs from
-- The WAN IP to sweep in the final check (`<WAN-IP>`, same one used in
+- The WAN IP to sweep in the final check (`dig +short jdwlabs.com @1.1.1.1`, same one used in
   [tailscale-subnet-router.md](../docs/tailscale-subnet-router.md))
 - If the off-LAN device is Linux, subnet routes aren't accepted by default —
   run `sudo tailscale set --accept-routes` on it first (Windows/macOS/Android/
