@@ -270,15 +270,16 @@ func (app *App) upgradeOneNode(ctx context.Context, entry upgradeNodeEntry, targ
 		}
 
 		if err := deps.Upgrade(ctx, entry.IP, targetImage); err != nil {
-			advice = "the upgrade request failed and may not have reached the node: check its version, " +
-				"and use `talosctl rollback` only if it changed"
+			advice = "the upgrade request failed and may not have reached the node: check it, " +
+				"and use `talosctl rollback` only if its version or schematic changed"
 			if entry.Role == types.RoleWorker {
 				_ = deps.UncordonNode(ctx, nodeName)
 			}
 			return fmt.Errorf("trigger upgrade: %w", err)
 		}
 
-		advice = "use `talosctl rollback` on that node if needed"
+		advice = "the upgrade was requested but the node has not reported the target: check it, " +
+			"and use `talosctl rollback` only if its version or schematic changed"
 		log.Info("upgrade triggered, waiting for node to reboot and become ready")
 
 		// The upgrade call returns before the node reboots, and until it does the
@@ -288,6 +289,7 @@ func (app *App) upgradeOneNode(ctx context.Context, entry upgradeNodeEntry, targ
 		if err := waitForNodeTarget(ctx, deps, entry.IP, target, upgradeNodeTimeout); err != nil {
 			return err
 		}
+		advice = "use `talosctl rollback` on that node if needed"
 	}
 
 	// Control planes additionally need etcd to recover. A member list served
