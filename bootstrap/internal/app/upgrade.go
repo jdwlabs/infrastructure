@@ -188,7 +188,7 @@ func (app *App) runUpgradeWithState(ctx context.Context, deployed *types.Cluster
 				app.Session.AuditLog.WriteEntry("UPGRADE-END", fmt.Sprintf("cluster=%s status=failed node=%s error=%v",
 					cfg.ClusterName, entry.IP, err))
 			}
-			return fmt.Errorf("upgrade node %s (VMID %d) failed — use `talosctl rollback` on that node if needed: %w",
+			return fmt.Errorf("upgrade node %s (VMID %d) failed: %w",
 				entry.IP, entry.VMID, err)
 		}
 	}
@@ -203,7 +203,17 @@ func (app *App) runUpgradeWithState(ctx context.Context, deployed *types.Cluster
 
 // upgradeOneNode runs the full upgrade sequence for a single node.
 // Returns an error on failure; the caller must abort the run.
-func (app *App) upgradeOneNode(ctx context.Context, entry upgradeNodeEntry, target upgradeTarget, deployed *types.ClusterState, deps upgradeDeps) error {
+func (app *App) upgradeOneNode(ctx context.Context, entry upgradeNodeEntry, target upgradeTarget, deployed *types.ClusterState, deps upgradeDeps) (err error) {
+	// Appended to any failure, and moved on as the run changes what is true of
+	// the node: a rollback suggested for an unchanged node could revert a
+	// healthy one.
+	advice := "nothing was changed on the node"
+	defer func() {
+		if err != nil {
+			err = fmt.Errorf("%w (%s)", err, advice)
+		}
+	}()
+
 	targetImage := target.image
 	log := app.Logger.With(
 		zap.Int("vmid", int(entry.VMID)),
@@ -239,6 +249,11 @@ func (app *App) upgradeOneNode(ctx context.Context, entry upgradeNodeEntry, targ
 			zap.String("target_image", targetImage))
 	}
 
+	if alreadyAtTarget {
+		advice = "this run did not upgrade the node, which was already at the target: " +
+			"find out why the check fails before considering a rollback"
+	}
+
 	// Every gate after the reboot needs the Kubernetes node name, so resolve it
 	// while nothing has changed yet: failing here aborts with the node untouched.
 	nodeName, err := deps.GetNodeNameByIP(ctx, entry.IP)
@@ -255,12 +270,15 @@ func (app *App) upgradeOneNode(ctx context.Context, entry upgradeNodeEntry, targ
 		}
 
 		if err := deps.Upgrade(ctx, entry.IP, targetImage); err != nil {
+			advice = "the upgrade request failed and may not have reached the node: check its version, " +
+				"and use `talosctl rollback` only if it changed"
 			if entry.Role == types.RoleWorker {
 				_ = deps.UncordonNode(ctx, nodeName)
 			}
 			return fmt.Errorf("trigger upgrade: %w", err)
 		}
 
+		advice = "use `talosctl rollback` on that node if needed"
 		log.Info("upgrade triggered, waiting for node to reboot and become ready")
 
 		// The upgrade call returns before the node reboots, and until it does the

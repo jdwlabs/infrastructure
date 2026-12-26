@@ -652,6 +652,42 @@ func TestRunUpgrade_EtcdGateQueriesUpgradedNode(t *testing.T) {
 	assert.Equal(t, 2, deps.etcdExpected)
 }
 
+// TestRunUpgrade_RollbackAdvice verifies a rollback is suggested only when an
+// upgrade was requested, so a healthy node is not rolled back.
+func TestRunUpgrade_RollbackAdvice(t *testing.T) {
+	const suggest = "use `talosctl rollback` on that node if needed"
+	tests := []struct {
+		name    string
+		version string
+		mutate  func(*mockUpgradeDeps)
+		want    string
+	}{
+		{"unreadable node", "v1.12.3", func(m *mockUpgradeDeps) { m.schematicErr = errors.New("denied") },
+			"nothing was changed on the node"},
+		{"node name unresolvable", "v1.12.3", func(m *mockUpgradeDeps) { m.nodeNameErr = errors.New("down") },
+			"nothing was changed on the node"},
+		{"upgrade request fails", "v1.12.3",
+			func(m *mockUpgradeDeps) { m.upgradeError = map[string]bool{"192.168.1.41": true} },
+			"may not have reached the node"},
+		{"gate fails after upgrading", "v1.12.3", func(m *mockUpgradeDeps) { m.readyErr = errors.New("timeout") }, suggest},
+		{"gate fails on a node already at target", "v1.13.4",
+			func(m *mockUpgradeDeps) { m.longhornErr = errors.New("degraded") }, "this run did not upgrade the node"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			deps := &mockUpgradeDeps{nodeVersions: map[string]string{"192.168.1.41": tt.version}}
+			tt.mutate(deps)
+
+			err := autoApproveApp(t).runUpgradeWithState(context.Background(), singleWorkerState(), nil, testTargetImage, deps)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tt.want)
+			if tt.want != suggest {
+				assert.NotContains(t, err.Error(), suggest)
+			}
+		})
+	}
+}
+
 // mockUpgradeDeps is a test double for the Talos+kubectl API calls made during
 // upgrade. A successful Upgrade makes the node report the target release and
 // schematic after oldPolls further version polls, unless stuck is set. A node
