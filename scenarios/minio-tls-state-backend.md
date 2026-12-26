@@ -98,8 +98,8 @@ partway, check `ls ~/private.key` on the host and remove it before retrying.
 TrueNAS UI → **Apps → minio → Edit**. Select the whole document and replace it —
 pasting into the existing text produces duplicate mapping keys and the save is
 rejected. Three changes: add `--certs-dir /certs` to the command, mount the certs
-dataset read-only, and relax the healthcheck's certificate verification (it hits
-`localhost` before any trust is established inside the container):
+dataset read-only, and point the healthcheck at https without verifying the
+certificate (the container does not trust the internal CA):
 
 ```yaml
 services:
@@ -114,7 +114,7 @@ services:
       - "9001:9001"
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "mc", "ready", "local", "--insecure"]
+      test: ["CMD-SHELL", "MC_HOST_local=https://localhost:9000 mc ready local --insecure"]
       interval: 30s
       retries: 3
       timeout: 10s
@@ -124,10 +124,15 @@ services:
 ```
 
 Leave the `environment` values exactly as they are. Save — TrueNAS recreates the
-container. `mc` ships in the image and the existing healthcheck already uses it;
-`--insecure` is the smallest change that keeps it working against the new TLS
-listener. A `curl`-based check is not a safe substitute — `curl` is not
-guaranteed to be present.
+container. `mc` ships in the image. Its built-in `local` address is
+`http://localhost:9000`, and `--insecure` only skips the certificate check, so
+without `MC_HOST_local` the check never passes against the TLS listener and
+TrueNAS shows the app as deploying for good. A `curl`-based check is not a safe
+substitute — `curl` is not guaranteed to be present.
+
+The public registries no longer offer this MinIO image. Before any edit, update
+or stop of the app, make sure a saved copy exists: `docker save` it on the NAS
+and load it elsewhere once. Otherwise a lost local image cannot be replaced.
 
 **Verify the mounts before trusting anything else.** A green app status and a
 passing healthcheck do not prove the volumes attached — `--insecure` passes
