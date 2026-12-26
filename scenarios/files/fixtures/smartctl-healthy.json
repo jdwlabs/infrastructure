@@ -1,0 +1,117 @@
+{
+  "json_format_version": [
+    1,
+    0
+  ],
+  "smartctl": {
+    "version": [
+      7,
+      5
+    ],
+    "pre_release": false,
+    "svn_revision": "5714",
+    "platform_info": "x86_64-linux-7.0.6-2-pve",
+    "build_info": "(local build)",
+    "argv": [
+      "smartctl",
+      "-j",
+      "-A",
+      "-H",
+      "-i",
+      "/dev/nvme0"
+    ],
+    "exit_status": 0
+  },
+  "device": {
+    "name": "/dev/nvme0",
+    "info_name": "/dev/nvme0",
+    "type": "nvme",
+    "protocol": "NVMe"
+  },
+  "model_name": "Samsung SSD 9100 PRO 2TB",
+  "firmware_version": "0B2QNXH7",
+  "nvme_pci_vendor": {
+    "id": 5197,
+    "subsystem_id": 5197
+  },
+  "nvme_ieee_oui_identifier": 9528,
+  "nvme_total_capacity": 2000398934016,
+  "nvme_unallocated_capacity": 0,
+  "nvme_controller_id": 1,
+  "nvme_version": {
+    "string": "2.0",
+    "value": 131072
+  },
+  "nvme_number_of_namespaces": 1,
+  "nvme_namespaces": [
+    {
+      "id": 1,
+      "size": {
+        "blocks": 3907029168,
+        "bytes": 2000398934016
+      },
+      "capacity": {
+        "blocks": 3907029168,
+        "bytes": 2000398934016
+      },
+      "utilization": {
+        "blocks": 2180511864,
+        "bytes": 1116422074368
+      },
+      "formatted_lba_size": 512
+    }
+  ],
+  "user_capacity": {
+    "blocks": 3907029168,
+    "bytes": 2000398934016
+  },
+  "logical_block_size": 512,
+  "smart_support": {
+    "available": true,
+    "enabled": true
+  },
+  "smart_status": {
+    "passed": true,
+    "nvme": {
+      "value": 0
+    }
+  },
+  "nvme_smart_health_information_log": {
+    "nsid": -1,
+    "critical_warning": 0,
+    "temperature": 43,
+    "available_spare": 100,
+    "available_spare_threshold": 10,
+    "percentage_used": 3,
+    "data_units_read": 340745062,
+    "data_units_written": 73201482,
+    "host_reads": 3411028480,
+    "host_writes": 925121253,
+    "controller_busy_time": 5152,
+    "power_cycles": 38,
+    "power_on_hours": 1423,
+    "unsafe_shutdowns": 33,
+    "media_errors": 0,
+    "num_err_log_entries": 0,
+    "warning_temp_time": 0,
+    "critical_comp_time": 0,
+    "temperature_sensors": [
+      48,
+      43
+    ]
+  },
+  "temperature": {
+    "current": 43
+  },
+  "spare_available": {
+    "current_percent": 100,
+    "threshold_percent": 10
+  },
+  "endurance_used": {
+    "current_percent": 3
+  },
+  "power_cycle_count": 38,
+  "power_on_time": {
+    "hours": 1423
+  }
+}
