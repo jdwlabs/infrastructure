@@ -1,7 +1,8 @@
 # Runbook: notices from all five Proxmox hosts to Discord
 
-Status: **NOT YET EXECUTED.** The script has not run against a Proxmox host.
-Human-approved: it changes live cluster configuration.
+Status: **applied on 2026-12-26**, test notice received. A real warning has not
+been seen arriving yet. Do not run `apply` again: it is for a rebuilt cluster or a
+replaced webhook. Human-approved: it changes live cluster configuration.
 
 ## Why
 
