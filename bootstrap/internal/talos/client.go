@@ -10,11 +10,15 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cosi-project/runtime/pkg/safe"
+	"github.com/cosi-project/runtime/pkg/state"
 	"github.com/jdwlabs/infrastructure/bootstrap/internal/logging"
 	"github.com/jdwlabs/infrastructure/bootstrap/internal/types"
 	"github.com/siderolabs/talos/pkg/machinery/api/machine"
 	"github.com/siderolabs/talos/pkg/machinery/client"
 	"github.com/siderolabs/talos/pkg/machinery/client/config"
+	"github.com/siderolabs/talos/pkg/machinery/constants"
+	talosruntime "github.com/siderolabs/talos/pkg/machinery/resources/runtime"
 	"go.uber.org/zap"
 )
 
@@ -683,6 +687,37 @@ func (c *Client) NodeVersion(ctx context.Context, ip net.IP) (string, error) {
 	}
 
 	return resp.Messages[0].Version.Tag, nil
+}
+
+// NodeSchematic returns the Image Factory schematic ID of the system the node
+// booted, or "" when the node's extensions list carries none.
+func (c *Client) NodeSchematic(ctx context.Context, ip net.IP) (string, error) {
+	tc, err := c.getClient(ctx, ip, false)
+	if err != nil {
+		return "", fmt.Errorf("create talos client: %w", err)
+	}
+	defer func() { _ = tc.Close() }()
+
+	schematic, err := schematicFromState(ctx, tc.State())
+	if err != nil {
+		return "", fmt.Errorf("list extensions on %s: %w", ip, err)
+	}
+	return schematic, nil
+}
+
+// schematicFromState reads the schematic ID from the virtual extension that
+// Image Factory adds to its images, where the ID is the extension's version.
+func schematicFromState(ctx context.Context, st state.CoreStateReader) (string, error) {
+	extensions, err := safe.StateListAll[*talosruntime.ExtensionStatus](ctx, st)
+	if err != nil {
+		return "", err
+	}
+	for ext := range extensions.All() {
+		if meta := ext.TypedSpec().Metadata; meta.Name == constants.ImageFactorySchematicExtensionName {
+			return meta.Version, nil
+		}
+	}
+	return "", nil
 }
 
 // Upgrade triggers a Talos upgrade on the node at ip to the given installer

@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 // testLogger returns a test-scoped zap logger that writes to the test output buffer.
@@ -143,38 +144,167 @@ func TestParseNodeIPs_ValidAndInvalid(t *testing.T) {
 	})
 }
 
-// TestVersionMatchesTarget verifies the version comparison helper.
-func TestVersionMatchesTarget(t *testing.T) {
-	tests := []struct {
-		nodeVersion string
-		targetImage string
-		want        bool
-	}{
-		// Image tag matches reported version exactly
-		{"v1.13.4", "factory.talos.dev/installer:v1.13.4", true},
-		// Tag mismatch
-		{"v1.12.3", "factory.talos.dev/installer:v1.13.4", false},
-		// Empty node version (unreachable) — never matches
-		{"", "factory.talos.dev/installer:v1.13.4", false},
-		// Empty image tag
-		{"v1.13.4", "factory.talos.dev/installer:", false},
-		// Image with SHA digest — extract tag only
-		{"v1.13.4", "factory.talos.dev/installer:v1.13.4@sha256:abc", true},
-		// Node version with "v" prefix vs image tag without
-		{"v1.13.4", "factory.talos.dev/installer/ext:1.13.4", false},
-		// Registry port is not the tag
-		{"v1.13.4", "registry.lan:5000/installer:v1.13.4", true},
-		{"v1.13.4", "registry.lan:5000/installer", false},
-		// Image Factory schematic path
-		{"v1.13.4", "factory.talos.dev/nocloud-installer/0123abcd:v1.13.4", true},
-	}
+const (
+	testSchematic      = "b553b4a25d76e938fd7a9aaa7f887c06ea4ef75275e64f4630e6f8f739cf07df"
+	otherSchematic     = "376567988ad370138ad8b2698212367b8edcb69b5fd68c80be1f2ec7d603b4ba"
+	testInstallerRepo  = "factory.talos.dev/nocloud-installer/" + testSchematic
+	testTargetImage    = testInstallerRepo + ":v1.13.4"
+	testForkRepository = "ghcr.io/jdwlabs/talos-installer"
+)
 
+func TestUpgradeTargetMatches(t *testing.T) {
+	tests := []struct {
+		name      string
+		image     string
+		version   string
+		schematic string
+		want      bool
+	}{
+		{"same release and schematic", testTargetImage, "v1.13.4", testSchematic, true},
+		{"older release", testTargetImage, "v1.12.3", testSchematic, false},
+		{"other patch with shared prefix", testInstallerRepo + ":v1.13.40", "v1.13.4", testSchematic, false},
+		{"other schematic", testTargetImage, "v1.13.4", otherSchematic, false},
+		{"no schematic", testTargetImage, "v1.13.4", "", false},
+		{"no version", testTargetImage, "", testSchematic, false},
+		{"prerelease node is not the release", testTargetImage, "v1.13.4-rc.1", testSchematic, false},
+		{"release node is not the prerelease", testTargetImage + "-rc.1", "v1.13.4", testSchematic, false},
+		{"prerelease target", testTargetImage + "-beta.0", "v1.13.4-beta.0", testSchematic, true},
+		{"digest", testTargetImage + "@sha256:abc123", "v1.13.4", testSchematic, true},
+		{"other factory platform", "factory.talos.dev/installer-secureboot/" + testSchematic + ":v1.13.4", "v1.13.4", testSchematic, true},
+	}
 	for _, tt := range tests {
-		t.Run(tt.nodeVersion+"_vs_"+tt.targetImage, func(t *testing.T) {
-			got := versionMatchesTarget(tt.nodeVersion, tt.targetImage)
-			assert.Equal(t, tt.want, got, "nodeVersion=%s targetImage=%s", tt.nodeVersion, tt.targetImage)
+		t.Run(tt.name, func(t *testing.T) {
+			target, err := parseUpgradeTarget(tt.image)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, target.matches(nodeInstall{version: tt.version, schematic: tt.schematic}))
 		})
 	}
+}
+
+// TestRunUpgrade_RefusesUnverifiableImages verifies an image whose boot cannot
+// be proven is refused before any node is contacted.
+func TestRunUpgrade_RefusesUnverifiableImages(t *testing.T) {
+	for _, image := range []string{
+		testForkRepository + ":v1.15.0-iscsi.1",
+		testForkRepository + ":v1.15.0",
+		"ghcr.io/siderolabs/installer:v1.13.4",
+		"registry.lan:5000/nocloud-installer/" + testSchematic + ":v1.13.4",
+		"factory.talos.dev/installer:v1.13.4",
+		"factory.talos.dev/installer/" + testSchematic[:63] + ":v1.13.4",
+		testInstallerRepo,
+		testInstallerRepo + ":",
+		testInstallerRepo + "@sha256:abc123",
+		testInstallerRepo + ":latest",
+		testInstallerRepo + ":1.13.4",
+		testInstallerRepo + ":v1.13.4-iscsi.1",
+	} {
+		t.Run(image, func(t *testing.T) {
+			deps := &mockUpgradeDeps{}
+			err := autoApproveApp(t).runUpgradeWithState(context.Background(), singleWorkerState(), nil, image, deps)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "cannot be verified")
+			assert.Zero(t, deps.upgradeCount)
+			assert.Zero(t, deps.cordonCount)
+			assert.Empty(t, deps.versionPolls, "no node may be contacted")
+		})
+	}
+}
+
+func TestRunUpgrade_UpgradesOtherSchematicAtSameVersion(t *testing.T) {
+	for name, current := range map[string]string{"other schematic": otherSchematic, "no schematic": ""} {
+		t.Run(name, func(t *testing.T) {
+			deps := &mockUpgradeDeps{
+				nodeVersions:   map[string]string{"192.168.1.41": "v1.13.4"},
+				nodeSchematics: map[string]string{"192.168.1.41": current},
+				oldPolls:       3,
+			}
+			err := autoApproveApp(t).runUpgradeWithState(context.Background(), singleWorkerState(), nil, testTargetImage, deps)
+			require.NoError(t, err)
+			assert.Equal(t, 1, deps.upgradeCount)
+			assert.GreaterOrEqual(t, deps.versionPolls["192.168.1.41"], 5,
+				"the version already matches, so only the schematic proves the reboot")
+		})
+	}
+}
+
+// TestRunUpgrade_AbortsWhenSchematicNeverArrives covers a node that comes back
+// on its previous installation at the same Talos version.
+func TestRunUpgrade_AbortsWhenSchematicNeverArrives(t *testing.T) {
+	saved := upgradeNodeTimeout
+	upgradeNodeTimeout = 50 * time.Millisecond
+	defer func() { upgradeNodeTimeout = saved }()
+
+	deps := &mockUpgradeDeps{
+		nodeVersions:   map[string]string{"192.168.1.21": "v1.13.4", "192.168.1.22": "v1.13.4"},
+		nodeSchematics: map[string]string{"192.168.1.21": otherSchematic, "192.168.1.22": otherSchematic},
+		stuck:          true,
+	}
+	err := autoApproveApp(t).runUpgradeWithState(context.Background(), twoCPState(), nil, testTargetImage, deps)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), otherSchematic)
+	assert.Equal(t, 1, deps.upgradeCount, "second control plane must not be upgraded")
+}
+
+func TestRunUpgrade_UnreadableNodeStopsUntouched(t *testing.T) {
+	for name, mutate := range map[string]func(*mockUpgradeDeps){
+		"version":   func(m *mockUpgradeDeps) { m.versionErr = errors.New("unreachable") },
+		"schematic": func(m *mockUpgradeDeps) { m.schematicErr = errors.New("permission denied") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			deps := &mockUpgradeDeps{nodeVersions: map[string]string{"192.168.1.41": "v1.13.4"}}
+			mutate(deps)
+			err := autoApproveApp(t).runUpgradeWithState(context.Background(), singleWorkerState(), nil, testTargetImage, deps)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "left untouched")
+			assert.Zero(t, deps.upgradeCount)
+			assert.Zero(t, deps.cordonCount)
+			assert.Zero(t, deps.uncordonCount)
+		})
+	}
+}
+
+func TestRunUpgrade_EmptyVersionStopsUntouched(t *testing.T) {
+	deps := &mockUpgradeDeps{nodeVersions: map[string]string{"192.168.1.41": ""}}
+
+	err := autoApproveApp(t).runUpgradeWithState(context.Background(), singleWorkerState(), nil, testTargetImage, deps)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "left untouched")
+	assert.Contains(t, err.Error(), "empty version")
+	assert.Zero(t, deps.upgradeCount)
+	assert.Zero(t, deps.cordonCount)
+	assert.Zero(t, deps.uncordonCount)
+}
+
+func TestRunUpgrade_KeepsPollingOnEmptyVersion(t *testing.T) {
+	deps := &mockUpgradeDeps{
+		nodeVersions: map[string]string{"192.168.1.41": "v1.12.3"},
+		blankPolls:   3,
+	}
+
+	err := autoApproveApp(t).runUpgradeWithState(context.Background(), singleWorkerState(), nil, testTargetImage, deps)
+	require.NoError(t, err)
+	assert.Equal(t, 1, deps.upgradeCount)
+	assert.GreaterOrEqual(t, deps.versionPolls["192.168.1.41"], 5)
+}
+
+// TestPrintUpgradePlan_UsesSchematic verifies --plan applies the same rule as a run.
+func TestPrintUpgradePlan_UsesSchematic(t *testing.T) {
+	core, logs := observer.New(zap.InfoLevel)
+	a := &App{Cfg: types.TestConfig(), Logger: zap.New(core)}
+	a.Cfg.PlanMode = true
+	deps := &mockUpgradeDeps{
+		nodeVersions:   map[string]string{"192.168.1.21": "v1.13.4", "192.168.1.22": "v1.13.4"},
+		nodeSchematics: map[string]string{"192.168.1.22": otherSchematic},
+	}
+
+	require.NoError(t, a.runUpgradeWithState(context.Background(), twoCPState(), nil, testTargetImage, deps))
+
+	var actions []any
+	for _, entry := range logs.FilterMessage("node").All() {
+		actions = append(actions, entry.ContextMap()["action"])
+	}
+	assert.Equal(t, []any{"skip (already at target)", "upgrade"}, actions)
+	assert.Zero(t, deps.upgradeCount)
 }
 
 // TestRunUpgrade_DryRunExitsEarly verifies that dry-run mode prints the plan
@@ -198,7 +328,7 @@ func TestRunUpgrade_DryRunExitsEarly(t *testing.T) {
 		},
 	}
 
-	err := a.runUpgradeWithState(context.Background(), deployed, nil, "factory.talos.dev/installer:v1.13.4",
+	err := a.runUpgradeWithState(context.Background(), deployed, nil, testTargetImage,
 		&mockUpgradeDeps{})
 	require.NoError(t, err)
 }
@@ -219,7 +349,7 @@ func TestRunUpgrade_PlanModeExitsEarly(t *testing.T) {
 		ControlPlanes:      []types.NodeState{{VMID: 201, IP: net.ParseIP("192.168.1.21")}},
 	}
 
-	err := a.runUpgradeWithState(context.Background(), deployed, nil, "factory.talos.dev/installer:v1.13.4",
+	err := a.runUpgradeWithState(context.Background(), deployed, nil, testTargetImage,
 		&mockUpgradeDeps{})
 	require.NoError(t, err)
 }
@@ -246,7 +376,7 @@ func TestRunUpgrade_SkipsNodeAlreadyAtVersion(t *testing.T) {
 		ControlPlanes:      []types.NodeState{{VMID: 201, IP: net.ParseIP("192.168.1.21")}},
 	}
 
-	err := a.runUpgradeWithState(context.Background(), deployed, nil, "factory.talos.dev/installer:v1.13.4", deps)
+	err := a.runUpgradeWithState(context.Background(), deployed, nil, testTargetImage, deps)
 	require.NoError(t, err)
 	assert.Equal(t, 0, deps.upgradeCount, "node already at target version should not trigger upgrade")
 }
@@ -267,14 +397,14 @@ func TestRunUpgrade_RerunRechecksNodeAlreadyAtTarget(t *testing.T) {
 		Workers:            []types.NodeState{{VMID: 301, IP: net.ParseIP("192.168.1.41")}},
 	}
 
-	err := a.runUpgradeWithState(context.Background(), deployed, nil, "factory.talos.dev/installer:v1.13.4", deps)
+	err := a.runUpgradeWithState(context.Background(), deployed, nil, testTargetImage, deps)
 	require.NoError(t, err)
 	assert.Equal(t, 0, deps.upgradeCount)
 	assert.Equal(t, 0, deps.cordonCount)
 	assert.Equal(t, 1, deps.uncordonCount, "a skipped worker must still be uncordoned")
 
 	deps.longhornErr = errors.New("degraded")
-	err = a.runUpgradeWithState(context.Background(), deployed, nil, "factory.talos.dev/installer:v1.13.4", deps)
+	err = a.runUpgradeWithState(context.Background(), deployed, nil, testTargetImage, deps)
 	require.Error(t, err, "the Longhorn gate must hold across reruns")
 }
 
@@ -300,7 +430,7 @@ func TestRunUpgrade_UpgradesNodeNotAtVersion(t *testing.T) {
 		ControlPlanes:      []types.NodeState{{VMID: 201, IP: net.ParseIP("192.168.1.21")}},
 	}
 
-	err := a.runUpgradeWithState(context.Background(), deployed, nil, "factory.talos.dev/installer:v1.13.4", deps)
+	err := a.runUpgradeWithState(context.Background(), deployed, nil, testTargetImage, deps)
 	require.NoError(t, err)
 	assert.Equal(t, 1, deps.upgradeCount, "node behind target should trigger exactly one upgrade call")
 }
@@ -327,7 +457,7 @@ func TestRunUpgrade_WorkerCordonsAndUncordons(t *testing.T) {
 		Workers:            []types.NodeState{{VMID: 301, IP: net.ParseIP("192.168.1.41")}},
 	}
 
-	err := a.runUpgradeWithState(context.Background(), deployed, nil, "factory.talos.dev/installer:v1.13.4", deps)
+	err := a.runUpgradeWithState(context.Background(), deployed, nil, testTargetImage, deps)
 	require.NoError(t, err)
 	assert.Equal(t, 1, deps.cordonCount, "worker should be cordoned before upgrade")
 	assert.Equal(t, 1, deps.uncordonCount, "worker should be uncordoned after upgrade")
@@ -362,7 +492,7 @@ func TestRunUpgrade_AbortOnFirstNodeFailure(t *testing.T) {
 		},
 	}
 
-	err := a.runUpgradeWithState(context.Background(), deployed, nil, "factory.talos.dev/installer:v1.13.4", deps)
+	err := a.runUpgradeWithState(context.Background(), deployed, nil, testTargetImage, deps)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "rollback")
 	// Second node should NOT have been upgraded
@@ -398,8 +528,6 @@ func autoApproveApp(t *testing.T) *App {
 	return &App{Cfg: cfg, Logger: testLogger(t)}
 }
 
-const testTargetImage = "factory.talos.dev/installer:v1.13.4"
-
 // TestRunUpgrade_WaitsForRebootIntoTarget verifies the run does not move on
 // while the node still reports the old version, which is what it does between
 // accepting the upgrade and rebooting.
@@ -413,7 +541,7 @@ func TestRunUpgrade_WaitsForRebootIntoTarget(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 2, deps.upgradeCount)
 	assert.GreaterOrEqual(t, deps.versionPolls["192.168.1.21"], 4,
-		"must keep polling until the node reports the target tag")
+		"must keep polling until the node reports the target release")
 }
 
 // TestRunUpgrade_AbortsWhenNodeNeverReportsTarget verifies a node that never
@@ -430,7 +558,7 @@ func TestRunUpgrade_AbortsWhenNodeNeverReportsTarget(t *testing.T) {
 
 	err := autoApproveApp(t).runUpgradeWithState(context.Background(), twoCPState(), nil, testTargetImage, deps)
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "did not report the target version")
+	assert.Contains(t, err.Error(), "did not report the target release")
 	assert.Equal(t, 1, deps.upgradeCount, "second control plane must not be upgraded")
 }
 
@@ -471,25 +599,6 @@ func TestRunUpgrade_GateFailuresAbort(t *testing.T) {
 	}
 }
 
-// TestRunUpgrade_RejectsUntaggedImage verifies an image the run cannot verify
-// a reboot against is refused before any node, plan or audit entry.
-func TestRunUpgrade_RejectsUntaggedImage(t *testing.T) {
-	for _, image := range []string{
-		"factory.talos.dev/installer@sha256:abc",
-		"registry.lan:5000/installer",
-		"factory.talos.dev/installer:",
-	} {
-		t.Run(image, func(t *testing.T) {
-			deps := &mockUpgradeDeps{}
-			err := autoApproveApp(t).runUpgradeWithState(context.Background(), twoCPState(), nil, image, deps)
-			require.Error(t, err)
-			assert.Contains(t, err.Error(), "has no tag")
-			assert.Zero(t, deps.upgradeCount)
-			assert.Empty(t, deps.versionPolls, "no node may be contacted")
-		})
-	}
-}
-
 // TestRunUpgrade_EtcdGateQueriesUpgradedNode verifies etcd is checked through
 // the upgraded member, expecting every control plane, not through a peer that
 // would answer while that member is still down.
@@ -503,8 +612,9 @@ func TestRunUpgrade_EtcdGateQueriesUpgradedNode(t *testing.T) {
 }
 
 // mockUpgradeDeps is a test double for the Talos+kubectl API calls made during
-// upgrade. A successful Upgrade makes NodeVersion report the target tag after
-// oldPolls further polls, unless stuck is set.
+// upgrade. A successful Upgrade makes the node report the target release and
+// schematic after oldPolls further version polls, unless stuck is set. A node
+// absent from nodeSchematics starts on testSchematic.
 type mockUpgradeDeps struct {
 	nodeVersions  map[string]string
 	upgradeError  map[string]bool
@@ -513,9 +623,14 @@ type mockUpgradeDeps struct {
 	uncordonCount int
 
 	oldPolls     int
+	blankPolls   int
 	stuck        bool
 	versionPolls map[string]int
 	upgraded     map[string]int
+
+	nodeSchematics map[string]string
+	versionErr     error
+	schematicErr   error
 
 	nodeNameErr error
 	etcdErr     error
@@ -533,13 +648,34 @@ func (m *mockUpgradeDeps) NodeVersion(_ context.Context, ip net.IP) (string, err
 		m.versionPolls = map[string]int{}
 	}
 	m.versionPolls[key]++
-	if start, ok := m.upgraded[key]; ok && !m.stuck && m.versionPolls[key]-start > m.oldPolls {
+	if m.versionErr != nil {
+		return "", m.versionErr
+	}
+	if start, ok := m.upgraded[key]; ok && m.versionPolls[key]-start <= m.blankPolls {
+		return "", nil
+	}
+	if m.rebooted(key) {
 		return "v1.13.4", nil
 	}
 	if v, ok := m.nodeVersions[key]; ok {
 		return v, nil
 	}
 	return "", nil
+}
+
+func (m *mockUpgradeDeps) rebooted(key string) bool {
+	start, ok := m.upgraded[key]
+	return ok && !m.stuck && m.versionPolls[key]-start > m.oldPolls
+}
+
+func (m *mockUpgradeDeps) NodeSchematic(_ context.Context, ip net.IP) (string, error) {
+	if m.schematicErr != nil {
+		return "", m.schematicErr
+	}
+	if current, ok := m.nodeSchematics[ip.String()]; ok && !m.rebooted(ip.String()) {
+		return current, nil
+	}
+	return testSchematic, nil
 }
 
 func (m *mockUpgradeDeps) Upgrade(_ context.Context, ip net.IP, _ string) error {
@@ -601,7 +737,7 @@ func TestRunUpgrade_RejectsUnknownNodeIP(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			err := a.runUpgradeWithState(context.Background(), deployed, filter,
-				"factory.talos.dev/installer:v1.13.4", &mockUpgradeDeps{})
+				testTargetImage, &mockUpgradeDeps{})
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), "192.168.1.99")
 		})

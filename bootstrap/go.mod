@@ -3,6 +3,7 @@ module github.com/jdwlabs/infrastructure/bootstrap
 go 1.27.0
 
 require (
+	github.com/cosi-project/runtime v1.17.1
 	github.com/hashicorp/hcl/v2 v2.26.0
 	github.com/siderolabs/talos/pkg/machinery v1.15.0
 	github.com/skeema/knownhosts v1.3.3
@@ -32,7 +33,6 @@ require (
 	github.com/cloudflare/circl v1.6.4 // indirect
 	github.com/containerd/go-cni v1.1.15 // indirect
 	github.com/containernetworking/cni v1.3.1 // indirect
-	github.com/cosi-project/runtime v1.17.1 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/gertd/go-pluralize v0.2.1 // indirect
 	github.com/go-logr/logr v1.4.4 // indirect
