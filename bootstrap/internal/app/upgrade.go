@@ -426,10 +426,11 @@ func parseNodeIPs(raw string) ([]net.IP, error) {
 	return ips, nil
 }
 
-// factoryInstallerRe matches a tagged Image Factory installer reference and
-// captures its schematic ID and Talos release. A digest is allowed but not
+// factoryInstallerRe matches a tagged Image Factory nocloud installer reference.
+// Other platforms and secure boot are refused because nothing a node reports
+// here tells them apart. It captures its schematic ID and Talos release. A digest is allowed but not
 // checked against what a node reports.
-var factoryInstallerRe = regexp.MustCompile(`^factory\.talos\.dev/(?:[a-z0-9]+-)?installer(?:-secureboot)?/` +
+var factoryInstallerRe = regexp.MustCompile(`^factory\.talos\.dev/nocloud-installer/` +
 	`([0-9a-f]{64}):(v\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?)(?:@sha256:[0-9a-f]+)?$`)
 
 // upgradeTarget is an installer image together with what a node reports once
@@ -450,8 +451,8 @@ func parseUpgradeTarget(image string) (upgradeTarget, error) {
 	m := factoryInstallerRe.FindStringSubmatch(image)
 	if m == nil {
 		return upgradeTarget{}, fmt.Errorf("target image %q cannot be verified on a node, so nothing was changed: "+
-			"talops upgrades only to a tagged Image Factory installer "+
-			"(factory.talos.dev/<platform>-installer/<schematic>:<talos version>); "+
+			"talops upgrades only to a tagged Image Factory nocloud installer "+
+			"(factory.talos.dev/nocloud-installer/<schematic>:<talos version>); "+
 			"other installers, including ghcr.io/jdwlabs/talos-installer, are not supported", image)
 	}
 	return upgradeTarget{image: image, schematic: m[1], release: m[2]}, nil
