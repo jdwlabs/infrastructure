@@ -415,7 +415,11 @@ func upgradeCmd(a *app.App) *cobra.Command {
 		Long: `Upgrade Talos on each node in the cluster, one at a time, in a safe order:
 control planes first (sorted by VMID), then workers (sorted by VMID).
 
-Each node is upgraded only if it does not already report the target version.
+The target must be a tagged Image Factory installer; any other image is
+refused. A node is upgraded unless it already reports both the target's Talos
+version and its schematic, and the run stops if either cannot be read.
+
+Workers are not drained: drain a worker yourself before upgrading it.
 Workers are cordoned before upgrade and uncordoned afterwards; the command
 waits for Longhorn volume health before proceeding to the next worker.
 

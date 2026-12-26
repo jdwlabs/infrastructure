@@ -2,8 +2,10 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -32,6 +34,7 @@ type upgradeNodeEntry struct {
 // so the orchestration logic can be unit-tested without a real cluster.
 type upgradeDeps interface {
 	NodeVersion(ctx context.Context, ip net.IP) (string, error)
+	NodeSchematic(ctx context.Context, ip net.IP) (string, error)
 	Upgrade(ctx context.Context, ip net.IP, image string) error
 	WaitForEtcdMembers(ctx context.Context, ip net.IP, expected int, d time.Duration) error
 	GetNodeNameByIP(ctx context.Context, ip net.IP) (string, error)
@@ -49,6 +52,10 @@ type realUpgradeDeps struct {
 
 func (r *realUpgradeDeps) NodeVersion(ctx context.Context, ip net.IP) (string, error) {
 	return r.talos.NodeVersion(ctx, ip)
+}
+
+func (r *realUpgradeDeps) NodeSchematic(ctx context.Context, ip net.IP) (string, error) {
+	return r.talos.NodeSchematic(ctx, ip)
 }
 
 func (r *realUpgradeDeps) Upgrade(ctx context.Context, ip net.IP, image string) error {
@@ -139,10 +146,11 @@ func (app *App) RunUpgrade(ctx context.Context, nodesFlag, imageFlag string) err
 func (app *App) runUpgradeWithState(ctx context.Context, deployed *types.ClusterState, nodeFilter []net.IP, targetImage string, deps upgradeDeps) error {
 	cfg := app.Cfg
 
-	// The run proves each reboot by the node reporting this tag, so an image
-	// without one would upgrade the first node and then time out waiting.
-	if _, ok := imageTag(targetImage); !ok {
-		return fmt.Errorf("target image %q has no tag: pass an installer image tagged with the Talos version", targetImage)
+	// Refused here, before any node is contacted: the run could neither tell
+	// which nodes still need this image nor prove that one had booted it.
+	target, err := parseUpgradeTarget(targetImage)
+	if err != nil {
+		return err
 	}
 
 	plan := buildUpgradePlan(deployed, nodeFilter)
@@ -161,7 +169,7 @@ func (app *App) runUpgradeWithState(ctx context.Context, deployed *types.Cluster
 			cfg.ClusterName, targetImage, len(plan), cfg.DryRun))
 	}
 
-	app.printUpgradePlan(plan, targetImage, deps, ctx)
+	app.printUpgradePlan(plan, target, deps, ctx)
 
 	if cfg.PlanMode || cfg.DryRun {
 		app.Logger.Info("plan mode — exiting without changes")
@@ -175,7 +183,7 @@ func (app *App) runUpgradeWithState(ctx context.Context, deployed *types.Cluster
 	}
 
 	for _, entry := range plan {
-		if err := app.upgradeOneNode(ctx, entry, targetImage, deployed, deps); err != nil {
+		if err := app.upgradeOneNode(ctx, entry, target, deployed, deps); err != nil {
 			if app.Session != nil && app.Session.AuditLog != nil {
 				app.Session.AuditLog.WriteEntry("UPGRADE-END", fmt.Sprintf("cluster=%s status=failed node=%s error=%v",
 					cfg.ClusterName, entry.IP, err))
@@ -195,7 +203,8 @@ func (app *App) runUpgradeWithState(ctx context.Context, deployed *types.Cluster
 
 // upgradeOneNode runs the full upgrade sequence for a single node.
 // Returns an error on failure; the caller must abort the run.
-func (app *App) upgradeOneNode(ctx context.Context, entry upgradeNodeEntry, targetImage string, deployed *types.ClusterState, deps upgradeDeps) error {
+func (app *App) upgradeOneNode(ctx context.Context, entry upgradeNodeEntry, target upgradeTarget, deployed *types.ClusterState, deps upgradeDeps) error {
+	targetImage := target.image
 	log := app.Logger.With(
 		zap.Int("vmid", int(entry.VMID)),
 		zap.String("ip", entry.IP.String()),
@@ -210,16 +219,19 @@ func (app *App) upgradeOneNode(ctx context.Context, entry upgradeNodeEntry, targ
 	// A node already at the target skips only the reboot: a rerun after a failed
 	// post-upgrade gate must re-check it, or the next node is upgraded on a
 	// cluster that never proved healthy.
-	alreadyAtTarget := false
-	currentVersion, err := deps.NodeVersion(ctx, entry.IP)
+	current, err := readNodeInstall(ctx, deps, entry.IP)
 	if err != nil {
-		log.Warn("could not query node version, proceeding with upgrade", zap.Error(err))
-	} else if versionMatchesTarget(currentVersion, targetImage) {
-		alreadyAtTarget = true
-		log.Info("node already at target version, running post-upgrade checks only", zap.String("version", currentVersion))
+		return fmt.Errorf("cannot tell what %s is running, so it was left untouched: %w", entry.IP, err)
+	}
+	alreadyAtTarget := target.matches(current)
+	if alreadyAtTarget {
+		log.Info("node already at target release and schematic, running post-upgrade checks only",
+			zap.String("version", current.version),
+			zap.String("schematic", current.schematic))
 	} else {
 		log.Info("upgrading node",
-			zap.String("current_version", currentVersion),
+			zap.String("current_version", current.version),
+			zap.String("current_schematic", current.schematic),
 			zap.String("target_image", targetImage))
 	}
 
@@ -249,8 +261,9 @@ func (app *App) upgradeOneNode(ctx context.Context, entry upgradeNodeEntry, targ
 
 		// The upgrade call returns before the node reboots, and until it does the
 		// API, the node's Ready condition and Longhorn all still look healthy. Only
-		// the node reporting the target tag proves it rebooted into the new image.
-		if err := waitForNodeVersion(ctx, deps, entry.IP, targetImage, upgradeNodeTimeout); err != nil {
+		// the node reporting the target release and schematic, which it did not
+		// before, proves it rebooted into the new image.
+		if err := waitForNodeTarget(ctx, deps, entry.IP, target, upgradeNodeTimeout); err != nil {
 			return err
 		}
 	}
@@ -283,38 +296,38 @@ func (app *App) upgradeOneNode(ctx context.Context, entry upgradeNodeEntry, targ
 	return nil
 }
 
-// waitForNodeVersion polls the node until it reports the tag of targetImage.
-// Errors while polling are expected (the node is rebooting) and only the
-// deadline ends the wait.
-func waitForNodeVersion(ctx context.Context, deps upgradeDeps, ip net.IP, targetImage string, timeout time.Duration) error {
+// waitForNodeTarget polls the node until it reports the target release and
+// schematic. Errors while polling are expected (the node is rebooting) and only
+// the deadline ends the wait.
+func waitForNodeTarget(ctx context.Context, deps upgradeDeps, ip net.IP, target upgradeTarget, timeout time.Duration) error {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	ticker := time.NewTicker(upgradePollInterval)
 	defer ticker.Stop()
 
-	var last string
+	var last nodeInstall
 	var lastErr error
 	for {
 		select {
 		case <-ctx.Done():
 			if lastErr != nil {
-				return fmt.Errorf("node %s did not report the target version of %s within %s (last error: %w)",
-					ip, targetImage, timeout, lastErr)
+				return fmt.Errorf("node %s did not report the target release and schematic of %s within %s (last error: %w)",
+					ip, target.image, timeout, lastErr)
 			}
-			return fmt.Errorf("node %s did not report the target version of %s within %s (last reported %q)",
-				ip, targetImage, timeout, last)
+			return fmt.Errorf("node %s did not report the target release and schematic of %s within %s (last reported version %q, schematic %q)",
+				ip, target.image, timeout, last.version, last.schematic)
 		case <-ticker.C:
 		}
 
-		version, err := deps.NodeVersion(ctx, ip)
+		current, err := readNodeInstall(ctx, deps, ip)
 		if err != nil {
 			lastErr = err
 			continue
 		}
 		lastErr = nil
-		last = version
-		if versionMatchesTarget(version, targetImage) {
+		last = current
+		if target.matches(current) {
 			return nil
 		}
 	}
@@ -391,48 +404,84 @@ func parseNodeIPs(raw string) ([]net.IP, error) {
 	return ips, nil
 }
 
-// versionMatchesTarget returns true when the node's reported Talos version tag
-// matches the tag embedded in the target installer image reference.
-// e.g. nodeVersion="v1.13.4", targetImage="factory.talos.dev/installer:v1.13.4" → true
-func versionMatchesTarget(nodeVersion, targetImage string) bool {
-	tag, ok := imageTag(targetImage)
-	return ok && nodeVersion != "" && tag == nodeVersion
+// factoryInstallerRe matches a tagged Image Factory installer reference and
+// captures its schematic ID and Talos release. A digest is allowed but not
+// checked against what a node reports.
+var factoryInstallerRe = regexp.MustCompile(`^factory\.talos\.dev/(?:[a-z0-9]+-)?installer(?:-secureboot)?/` +
+	`([0-9a-f]{64}):(v\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?)(?:@sha256:[0-9a-f]+)?$`)
+
+// upgradeTarget is an installer image together with what a node reports once
+// it has booted it.
+type upgradeTarget struct {
+	image     string
+	release   string
+	schematic string
 }
 
-// imageTag returns the tag of an image reference, ignoring any digest. It reads
-// the tag from the last path segment so a registry port
-// ("host:5000/installer:v1.13.4") is not mistaken for it.
-func imageTag(image string) (string, bool) {
-	ref := strings.SplitN(image, "@", 2)[0]
-	lastSegment := ref[strings.LastIndex(ref, "/")+1:]
-	i := strings.LastIndex(lastSegment, ":")
-	if i < 0 || i == len(lastSegment)-1 {
-		return "", false
+// nodeInstall is what a node reports about the system it booted.
+type nodeInstall struct {
+	version   string
+	schematic string
+}
+
+func parseUpgradeTarget(image string) (upgradeTarget, error) {
+	m := factoryInstallerRe.FindStringSubmatch(image)
+	if m == nil {
+		return upgradeTarget{}, fmt.Errorf("target image %q cannot be verified on a node, so nothing was changed: "+
+			"talops upgrades only to a tagged Image Factory installer "+
+			"(factory.talos.dev/<platform>-installer/<schematic>:<talos version>); "+
+			"other installers, including ghcr.io/jdwlabs/talos-installer, are not supported", image)
 	}
-	return lastSegment[i+1:], true
+	return upgradeTarget{image: image, schematic: m[1], release: m[2]}, nil
+}
+
+// matches needs both values: the release alone cannot tell two schematics apart.
+func (t upgradeTarget) matches(n nodeInstall) bool {
+	return n.version == t.release && n.schematic == t.schematic
+}
+
+// readNodeInstall fails on an empty version, which leaves the node unknown. An
+// empty schematic is deliberately not an error: the extensions were read and
+// none is a schematic, so the node is known not to be at the target.
+func readNodeInstall(ctx context.Context, deps upgradeDeps, ip net.IP) (nodeInstall, error) {
+	version, err := deps.NodeVersion(ctx, ip)
+	if err != nil {
+		return nodeInstall{}, fmt.Errorf("read Talos version: %w", err)
+	}
+	if version == "" {
+		return nodeInstall{}, errors.New("read Talos version: node reported an empty version")
+	}
+	schematic, err := deps.NodeSchematic(ctx, ip)
+	if err != nil {
+		return nodeInstall{}, fmt.Errorf("read schematic: %w", err)
+	}
+	return nodeInstall{version: version, schematic: schematic}, nil
 }
 
 // printUpgradePlan logs or displays the per-node action list for plan/dry-run mode.
-func (app *App) printUpgradePlan(plan []upgradeNodeEntry, targetImage string, deps upgradeDeps, ctx context.Context) {
+func (app *App) printUpgradePlan(plan []upgradeNodeEntry, target upgradeTarget, deps upgradeDeps, ctx context.Context) {
 	app.Logger.Info("upgrade plan",
-		zap.String("target_image", targetImage),
+		zap.String("target_image", target.image),
+		zap.String("target_version", target.release),
+		zap.String("target_schematic", target.schematic),
 		zap.Int("total_nodes", len(plan)))
 
 	for _, entry := range plan {
-		current, err := deps.NodeVersion(ctx, entry.IP)
-		if err != nil || current == "" {
-			current = "<unreachable>"
-		}
-		skip := versionMatchesTarget(current, targetImage)
+		current, err := readNodeInstall(ctx, deps, entry.IP)
 		action := "upgrade"
-		if skip {
+		switch {
+		case err != nil:
+			action = "none (cannot read node; a run stops here)"
+			app.Logger.Warn("could not read node", zap.String("ip", entry.IP.String()), zap.Error(err))
+		case target.matches(current):
 			action = "skip (already at target)"
 		}
 		app.Logger.Info("node",
 			zap.Int("vmid", int(entry.VMID)),
 			zap.String("ip", entry.IP.String()),
 			zap.String("role", string(entry.Role)),
-			zap.String("current_version", current),
+			zap.String("current_version", current.version),
+			zap.String("current_schematic", current.schematic),
 			zap.String("action", action))
 	}
 }
