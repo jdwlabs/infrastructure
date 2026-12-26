@@ -170,7 +170,6 @@ func TestUpgradeTargetMatches(t *testing.T) {
 		{"release node is not the prerelease", testTargetImage + "-rc.1", "v1.13.4", testSchematic, false},
 		{"prerelease target", testTargetImage + "-beta.0", "v1.13.4-beta.0", testSchematic, true},
 		{"digest", testTargetImage + "@sha256:abc123", "v1.13.4", testSchematic, true},
-		{"other factory platform", "factory.talos.dev/installer-secureboot/" + testSchematic + ":v1.13.4", "v1.13.4", testSchematic, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -191,6 +190,9 @@ func TestRunUpgrade_RefusesUnverifiableImages(t *testing.T) {
 		"registry.lan:5000/nocloud-installer/" + testSchematic + ":v1.13.4",
 		"factory.talos.dev/installer:v1.13.4",
 		"factory.talos.dev/installer/" + testSchematic[:63] + ":v1.13.4",
+		"factory.talos.dev/installer/" + testSchematic + ":v1.13.4",
+		"factory.talos.dev/metal-installer/" + testSchematic + ":v1.13.4",
+		"factory.talos.dev/nocloud-installer-secureboot/" + testSchematic + ":v1.13.4",
 		testInstallerRepo,
 		testInstallerRepo + ":",
 		testInstallerRepo + "@sha256:abc123",
