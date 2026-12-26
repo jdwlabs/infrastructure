@@ -287,7 +287,7 @@ step "talosctl -e 192.168.1.199 version"
 note "Add '-n <cp-ip>' if the bare -e form doesn't resolve a node."
 say ""
 say "3d — no new WAN port opened (failure to connect IS the pass):"
-step 'ip=$(dig +short jdwlabs.com @1.1.1.1 | tail -n1); echo "sweeping ${ip:?lookup failed}" && for p in 6443 50000 22 9000; do timeout 5 bash -c "</dev/tcp/${ip}/${p}" 2>/dev/null && echo "${p} OPEN - investigate" || echo "${p} refused"; done'
+step 'ip=$(dig +short jdwlabs.com @1.1.1.1 | tail -n1); [[ $ip =~ ^([0-9]+\.){3}[0-9]+$ ]] || ip=; echo "sweeping ${ip:?lookup failed}" && for p in 6443 50000 22 9000; do timeout 5 bash -c "</dev/tcp/${ip}/${p}" 2>/dev/null && echo "${p} OPEN - investigate" || echo "${p} refused"; done'
 note "Expect 'refused' on all four. An 'OPEN' result is a live exposure,"
 note "not a runbook error — stop and treat it as an incident."
 say ""
