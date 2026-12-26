@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -249,6 +250,8 @@ func (app *App) upgradeOneNode(ctx context.Context, entry upgradeNodeEntry, targ
 			zap.String("target_image", targetImage))
 	}
 
+	before := fmt.Sprintf("version %s, schematic %s", current.version, cmp.Or(current.schematic, "none"))
+
 	if alreadyAtTarget {
 		advice = "this run did not upgrade the node, which was already at the target: " +
 			"find out why the check fails before considering a rollback"
@@ -271,7 +274,7 @@ func (app *App) upgradeOneNode(ctx context.Context, entry upgradeNodeEntry, targ
 
 		if err := deps.Upgrade(ctx, entry.IP, targetImage); err != nil {
 			advice = "the upgrade request failed and may not have reached the node: check it, " +
-				"and use `talosctl rollback` only if its version or schematic changed"
+				"and use `talosctl rollback` only if its version or schematic changed from " + before
 			if entry.Role == types.RoleWorker {
 				_ = deps.UncordonNode(ctx, nodeName)
 			}
@@ -279,7 +282,7 @@ func (app *App) upgradeOneNode(ctx context.Context, entry upgradeNodeEntry, targ
 		}
 
 		advice = "the upgrade was requested but the node has not reported the target: check it, " +
-			"and use `talosctl rollback` only if its version or schematic changed"
+			"and use `talosctl rollback` only if its version or schematic changed from " + before
 		log.Info("upgrade triggered, waiting for node to reboot and become ready")
 
 		// The upgrade call returns before the node reboots, and until it does the

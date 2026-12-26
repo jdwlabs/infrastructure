@@ -677,9 +677,17 @@ func TestRunUpgrade_RollbackAdvice(t *testing.T) {
 			"nothing was changed on the node"},
 		{"upgrade request fails", "v1.12.3",
 			func(m *mockUpgradeDeps) { m.upgradeError = map[string]bool{"192.168.1.41": true} },
-			"may not have reached the node"},
+			"may not have reached the node: check it, and use `talosctl rollback` only if " +
+				"its version or schematic changed from version v1.12.3, schematic " + testSchematic},
 		{"node never reports the target", "v1.12.3", func(m *mockUpgradeDeps) { m.stuck = true },
-			"only if its version or schematic changed"},
+			"has not reported the target: check it, and use `talosctl rollback` only if " +
+				"its version or schematic changed from version v1.12.3, schematic " + testSchematic},
+		{"node without a schematic never reports the target", "v1.12.3",
+			func(m *mockUpgradeDeps) {
+				m.stuck = true
+				m.nodeSchematics = map[string]string{"192.168.1.41": ""}
+			},
+			"changed from version v1.12.3, schematic none"},
 		{"gate fails after upgrading", "v1.12.3", func(m *mockUpgradeDeps) { m.readyErr = errors.New("timeout") }, suggest},
 		{"gate fails on a node already at target", "v1.13.4",
 			func(m *mockUpgradeDeps) { m.longhornErr = errors.New("degraded") }, "this run did not upgrade the node"},
