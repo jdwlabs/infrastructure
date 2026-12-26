@@ -926,9 +926,9 @@ func TestManager_LoadTerraformExtras(t *testing.T) {
 		},
 		{
 			name:          "extracts haproxy_stats_password",
-			tfvarsContent: `haproxy_stats_password = "admin"`,
+			tfvarsContent: `haproxy_stats_password = "not-a-real-password"`,
 			validateConfig: func(t *testing.T, c *types.Config) {
-				assert.Equal(t, "admin", c.HAProxyStatsPassword)
+				assert.Equal(t, "not-a-real-password", c.HAProxyStatsPassword)
 			},
 		},
 		{
@@ -1260,7 +1260,7 @@ control_plane_endpoint    = "cluster.example.com"
 haproxy_ip                = "192.168.1.199"
 haproxy_login_user        = "root"
 haproxy_stats_user		  = "admin"
-haproxy_stats_password    = "changeme"
+haproxy_stats_password    = "not-a-real-password"
 kubernetes_version        = "v1.37.1"
 talos_version             = "v1.14.4"
 installer_image           = "factory.talos.dev/nocloud-installer/test:v1.14.4"
@@ -1295,7 +1295,7 @@ talos_worker_configuration = []
 	assert.Equal(t, "192.168.1.200", cfg.ProxmoxSSHHost)
 	assert.Equal(t, "root", cfg.HAProxyLoginUser)
 	assert.Equal(t, "admin", cfg.HAProxyStatsUser)
-	assert.Equal(t, "changeme", cfg.HAProxyStatsPassword)
+	assert.Equal(t, "not-a-real-password", cfg.HAProxyStatsPassword)
 	assert.Len(t, cfg.ProxmoxNodeIPs, 2)
 	assert.True(t, cfg.ProxmoxNodeIPs["pve1"].Equal(net.ParseIP("192.168.1.200")))
 	assert.Equal(t, 30180, cfg.IngressHTTPNodePort)
