@@ -1,0 +1,124 @@
+{
+  "json_format_version": [
+    1,
+    0
+  ],
+  "smartctl": {
+    "version": [
+      7,
+      5
+    ],
+    "pre_release": false,
+    "svn_revision": "5714",
+    "platform_info": "x86_64-linux-7.0.6-2-pve",
+    "build_info": "(local build)",
+    "argv": [
+      "smartctl",
+      "-j",
+      "-A",
+      "-H",
+      "-i",
+      "/dev/nvme0"
+    ],
+    "exit_status": 8
+  },
+  "device": {
+    "name": "/dev/nvme0",
+    "info_name": "/dev/nvme0",
+    "type": "nvme",
+    "protocol": "NVMe"
+  },
+  "model_name": "AirDisk 512GB SSD",
+  "firmware_version": "SN26890",
+  "nvme_pci_vendor": {
+    "id": 7755,
+    "subsystem_id": 7755
+  },
+  "nvme_ieee_oui_identifier": 3824167,
+  "nvme_total_capacity": 512110190592,
+  "nvme_unallocated_capacity": 0,
+  "nvme_controller_id": 0,
+  "nvme_version": {
+    "string": "1.4",
+    "value": 66560
+  },
+  "nvme_number_of_namespaces": 1,
+  "nvme_namespaces": [
+    {
+      "id": 1,
+      "size": {
+        "blocks": 1000215216,
+        "bytes": 512110190592
+      },
+      "capacity": {
+        "blocks": 1000215216,
+        "bytes": 512110190592
+      },
+      "utilization": {
+        "blocks": 1000215216,
+        "bytes": 512110190592
+      },
+      "formatted_lba_size": 512
+    }
+  ],
+  "user_capacity": {
+    "blocks": 1000215216,
+    "bytes": 512110190592
+  },
+  "logical_block_size": 512,
+  "smart_support": {
+    "available": true,
+    "enabled": true
+  },
+  "smart_status": {
+    "passed": false,
+    "nvme": {
+      "value": 4,
+      "spare_below_threshold": false,
+      "temperature_above_or_below_threshold": false,
+      "reliability_degraded": true,
+      "media_read_only": false,
+      "volatile_memory_backup_failed": false,
+      "persistent_memory_region_unreliable": false,
+      "other": 0
+    }
+  },
+  "nvme_smart_health_information_log": {
+    "nsid": -1,
+    "critical_warning": 4,
+    "temperature": 54,
+    "available_spare": 100,
+    "available_spare_threshold": 10,
+    "percentage_used": 108,
+    "data_units_read": 542847128,
+    "data_units_written": 142749055,
+    "host_reads": 6351974758,
+    "host_writes": 2716135465,
+    "controller_busy_time": 44169,
+    "power_cycles": 76,
+    "power_on_hours": 6727,
+    "unsafe_shutdowns": 38,
+    "media_errors": 0,
+    "num_err_log_entries": 0,
+    "warning_temp_time": 0,
+    "critical_comp_time": 0,
+    "temperature_sensors": [
+      54,
+      60
+    ]
+  },
+  "temperature": {
+    "current": 54
+  },
+  "spare_available": {
+    "current_percent": 100,
+    "threshold_percent": 10
+  },
+  "endurance_used": {
+    "current_percent": 108
+  },
+  "power_cycle_count": 76,
+  "power_on_time": {
+    "hours": 6727
+  }
+}

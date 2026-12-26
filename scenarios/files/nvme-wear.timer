@@ -1,0 +1,11 @@
+[Unit]
+Description=Read NVMe wear every 15 minutes
+
+[Timer]
+# No Persistent=: it keeps a stamp file on disk.
+OnBootSec=1min
+OnUnitActiveSec=15min
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

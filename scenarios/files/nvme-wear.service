@@ -1,0 +1,42 @@
+[Unit]
+Description=Write NVMe wear and health for node-exporter
+Documentation=https://github.com/jdwlabs/infrastructure/blob/main/scenarios/pve-nvme-wear-metrics.md
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I -B /usr/local/sbin/nvme-wear-textfile
+# /run is a tmpfs: a run costs the drive no writes. Preserved so the last good
+# values survive between runs and keep ageing when a run fails.
+RuntimeDirectory=nvme-wear
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+UMask=0022
+TimeoutStartSec=5min
+# The journal is on the worn drive, so successful runs log nothing.
+LogLevelMax=notice
+SyslogLevel=warning
+Nice=19
+IOSchedulingClass=idle
+
+# Root with these two is what NVMe admin commands need.
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_SYS_RAWIO
+DevicePolicy=closed
+DeviceAllow=char-nvme r
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=disconnected
+PrivateNetwork=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+MemoryMax=128M
+TasksMax=16
