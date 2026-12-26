@@ -80,8 +80,7 @@ the pin bump and the human rollout. Read the *live*
 value from the hydrated `terraform/terraform.tfvars`, not the example.
 
 The live nodes run an Image Factory installer, a reference carrying a schematic
-ID (the tracked example names the
-forked installer instead; see [Path from 1.13 to 1.15](#path-from-113-to-115)):
+ID, which the tracked example also uses:
 `factory.talos.dev/nocloud-installer/b553b4a25d76e938fd7a9aaa7f887c06ea4ef75275e64f4630e6f8f739cf07df:v1.15.0`.
 Across a patch upgrade **only the tag moves** — the schematic ID stays the
 same, as recorded in the v1.12.13 → v1.13.4 bump (commit `576baff`):
@@ -177,7 +176,8 @@ steps.** Its tags below `v1.15.0-iscsi.1`, including `v1.14.9-iscsi.1`, carry
 only `iscsi-tools` and `qemu-guest-agent`. The nodes also run
 `util-linux-tools`, which Longhorn needs, and `zfs`, which both role patches
 load, and an upgrade to those tags would remove them. `v1.15.0-iscsi.1` carries
-all four, but no node has booted it yet, so its first use needs a canary worker.
+all four, but no node has booted it yet, so its first use needs a canary worker,
+by hand: `talops upgrade` refuses every forked image.
 Whichever installer a step uses, compare the extension list
 before and after each node:
 
@@ -472,22 +472,28 @@ talops upgrade                              # every node, after a y/N prompt
 ```
 
 It refuses to run before bootstrap has completed and takes the target from
-`installer_image` in tfvars unless `--image` is given, and refuses an image
-without a tag, since the tag is how it recognises a finished reboot. `--plan` (or the global
-`--dry-run`) queries each node's version and logs the action it would take.
+`installer_image` in tfvars unless `--image` is given. It accepts only a tagged
+Image Factory installer
+(`factory.talos.dev/<platform>-installer/<schematic>:<talos version>`). Any
+other image, including the forked `ghcr.io/jdwlabs/talos-installer`, is refused
+before any node is contacted, because the run could not tell whether a node had
+booted it. `--plan` (or the global `--dry-run`) reads each node's Talos version
+and schematic and logs the action it would take.
 Without `--auto-approve` it asks before the first node. For each node,
 control planes then workers, each by VMID, it:
 
-1. Skips the node when it already reports the target image's tag. Only the
-   tag is compared, so a schematic change at the same Talos version is
-   skipped — consistent with [Out of scope](#out-of-scope).
+1. Reads the node's Talos version and its `schematic` extension
+   (`talosctl get extensions`). If either cannot be read, the run stops with the
+   node untouched. The node is skipped only when both match the target, so a
+   different schematic at the same Talos version upgrades and reboots it; check
+   `--plan` first.
 2. Resolves the Kubernetes node name. Failure aborts with the node untouched.
 3. Cordons workers.
 4. Triggers the upgrade over the Talos machine API (no `--stage`, no
    `--force`).
-5. Waits up to 10 minutes for the node to report the target tag. The upgrade
-   call returns before the reboot, so this is what proves the node rebooted
-   into the new image. A control plane that comes back on a different IP
+5. Waits up to 10 minutes for the node to report the target version and
+   schematic. The upgrade call returns before the reboot, so this is what proves
+   the node rebooted into the new image. A control plane that comes back on a different IP
    fails here, because the old IP never answers.
 6. Control planes: waits up to 10 minutes for the upgraded node's own etcd
    member list to show every control plane.
@@ -502,11 +508,6 @@ Any failure aborts the whole run, names the node and suggests
 `talosctl rollback`. The audit log records `UPGRADE-START`, one
 `UPGRADE-NODE` per node, and `UPGRADE-END` with `status=success` or
 `status=failed`.
-
-An installer whose tag carries a suffix, such as the forked
-`v1.14.9-iscsi.1`, never matches step 1 or step 5: the node reports `v1.14.9`,
-so the first node upgrades and the run then fails on the timeout, leaving a
-worker cordoned.
 
 It does **not** run the CP memory gate, the VXLAN offload re-check, the
 cross-node TCP verification or the soak. Run it one node at a time with
@@ -739,7 +740,8 @@ Ordered cheapest to most invasive.
   [k8s-upgrade.md](k8s-upgrade.md) for that runbook.
 - **Schematic changes.** Adding or removing a system extension changes the
   Image Factory schematic ID, not just the tag. Different change, different
-  review.
+  review. `talops upgrade` applies one if the target image names a different
+  schematic.
 - **Rebuild-in-place.** Replacing a node rather than upgrading it is
   `talops reconcile` territory.
 

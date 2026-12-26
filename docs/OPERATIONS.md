@@ -265,7 +265,9 @@ mount injection is needed at all**. `extensions/iscsi-tools/` holds the fork:
   current schematic also carries. The installer tag embeds the Talos version it
   is built for. `v1.15.0-iscsi.1` is the first tag that carries all four
   extensions the nodes run; the live nodes still run `v1.13.4`, so nothing can
-  use it until the Talos upgrade reaches `v1.14.9`.
+  use it until the Talos upgrade reaches `v1.14.9`. It is not the target of the
+  Talos upgrade: the tracked tfvars example names the Image Factory installer,
+  and `talops upgrade` refuses the forked one.
 
 Delivery is `talosctl upgrade --image` per node, and that is where the risk
 story improves over both dead mechanisms: the failure surface moves from
@@ -434,7 +436,9 @@ at a time.
    the Image Factory image, and the next `talos-upgrade.md` cycle or node
    reinstall would silently revert to the stock extension. After the fleet is
    rolled, bump `installer_image` (and keep `talos_version` in lockstep) in a
-   follow-up change. A future Talos version bump rebuilds the fork first: bump
+   follow-up change. `talops upgrade` refuses the forked installer, so upgrade
+   forked nodes with `talosctl`. A future Talos version bump rebuilds the fork
+   first: bump
    `TALOS_VERSION`, the base digests, and both tags in
    `.github/workflows/extension-image.yml`, merge, then upgrade nodes to the
    new installer tag. Both base digests come from
