@@ -25,6 +25,11 @@ type Config struct {
 	IngressHTTPPort   int       // NodePort for HTTP ingress traffic
 	IngressTLSPort    int       // NodePort for HTTPS/TLS ingress traffic
 	AllowedAdminCIDRs []string  // If set, restricts k8s/talos apiserver frontends to these source CIDRs
+
+	// InternalIngressPort is the NodePort of a second, internal gateway. Zero
+	// leaves the :8443 frontend out. It is never rendered without a source list.
+	InternalIngressPort  int
+	InternalAllowedCIDRs []string
 }
 
 const haproxyTemplate = `# ======= GLOBAL =======
@@ -154,8 +159,49 @@ backend ingress-https
 {{- range .IngressNodes }}
     server ingress-{{ .VMID }} {{ .IP }}:{{ $.IngressTLSPort }} check
 {{- end }}
+{{- if .InternalIngressPort }}
+
+# ======= INTERNAL INGRESS (LAN only) =======
+frontend internal-ingress
+    mode tcp
+    bind {{ .HAProxyIP }}:8443
+    option tcplog
+    tcp-request connection reject unless { src {{ range .InternalAllowedCIDRs }}{{ . }} {{ end }}}
+    tcp-request inspect-delay 5s
+    tcp-request content accept if { req_ssl_hello_type 1 }
+    default_backend ingress-internal
+
+backend ingress-internal
+    mode tcp
+    balance roundrobin
+    option tcp-check
+    tcp-check connect port {{ .InternalIngressPort }}
+    default-server inter 5s fall 3 rise 2
+{{- range .IngressNodes }}
+    server ingress-{{ .VMID }} {{ .IP }}:{{ $.InternalIngressPort }} check
+{{- end }}
+{{- end }}
 {{- end }}
 `
+
+// privateBlocks are the RFC 1918 ranges and the shared range tailnets use.
+var privateBlocks = []net.IPNet{
+	{IP: net.IPv4(10, 0, 0, 0), Mask: net.CIDRMask(8, 32)},
+	{IP: net.IPv4(172, 16, 0, 0), Mask: net.CIDRMask(12, 32)},
+	{IP: net.IPv4(192, 168, 0, 0), Mask: net.CIDRMask(16, 32)},
+	{IP: net.IPv4(100, 64, 0, 0), Mask: net.CIDRMask(10, 32)},
+}
+
+func isPrivateBlock(block *net.IPNet) bool {
+	ones, bits := block.Mask.Size()
+	for _, private := range privateBlocks {
+		outer, _ := private.Mask.Size()
+		if bits == 32 && ones >= outer && private.Contains(block.IP) {
+			return true
+		}
+	}
+	return false
+}
 
 // Generate renders the HAProxy configuration from the template
 func (c *Config) Generate() (string, error) {
@@ -176,6 +222,24 @@ func (c *Config) Generate() (string, error) {
 	for _, cidr := range c.AllowedAdminCIDRs {
 		if _, _, err := net.ParseCIDR(cidr); err != nil {
 			return "", fmt.Errorf("invalid admin CIDR %q: %w", cidr, err)
+		}
+	}
+
+	if c.InternalIngressPort != 0 && len(c.InternalAllowedCIDRs) == 0 {
+		return "", fmt.Errorf("internal ingress needs a source allow-list")
+	}
+	// Outside the NodePort range, or on a public gateway's NodePort, the second
+	// port would forward to something that was never meant to be behind it.
+	if p := c.InternalIngressPort; p != 0 && (p < 30000 || p > 32767 || p == c.IngressHTTPPort || p == c.IngressTLSPort) {
+		return "", fmt.Errorf("internal ingress port %d must be its own NodePort in 30000-32767", p)
+	}
+	for _, cidr := range c.InternalAllowedCIDRs {
+		_, block, err := net.ParseCIDR(cidr)
+		if err != nil {
+			return "", fmt.Errorf("invalid internal ingress CIDR %q: %w", cidr, err)
+		}
+		if !isPrivateBlock(block) {
+			return "", fmt.Errorf("internal ingress CIDR %q is not wholly inside a private or tailnet range", cidr)
 		}
 	}
 
@@ -201,6 +265,9 @@ func ConfigFromClusterState(cfg *types.Config, state *types.ClusterState) *Confi
 		IngressHTTPPort:   cfg.IngressHTTPNodePort,
 		IngressTLSPort:    cfg.IngressTLSNodePort,
 		AllowedAdminCIDRs: cfg.AdminAllowedCIDRs,
+
+		InternalIngressPort:  cfg.InternalIngressNodePort,
+		InternalAllowedCIDRs: cfg.InternalIngressAllowedCIDRs,
 	}
 
 	for _, cp := range state.ControlPlanes {

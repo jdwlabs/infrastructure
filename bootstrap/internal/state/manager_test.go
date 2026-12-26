@@ -1320,6 +1320,34 @@ func TestLoadTerraformExtras_AdminAllowedCIDRs(t *testing.T) {
 	assert.Equal(t, []string{"192.168.1.0/24", "203.0.113.5/32"}, cfg.AdminAllowedCIDRs)
 }
 
+func TestLoadTerraformExtras_InternalIngress(t *testing.T) {
+	for name, tc := range map[string]struct {
+		content string
+		port    int
+		cidrs   []string
+	}{
+		"unset":     {content: `cluster_name = "test"`},
+		"commented": {content: "# internal_ingress_nodeport = 30643\n"},
+		"set": {
+			content: "internal_ingress_nodeport = 30643\n" +
+				`internal_ingress_allowed_cidrs = ["192.168.1.0/24", "100.64.0.0/10"]`,
+			port:  30643,
+			cidrs: []string{"192.168.1.0/24", "100.64.0.0/10"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := types.DefaultConfig()
+			cfg.TerraformTFVars = filepath.Join(t.TempDir(), "terraform.tfvars")
+			require.NoError(t, os.WriteFile(cfg.TerraformTFVars, []byte(tc.content), 0600))
+
+			require.NoError(t, NewManager(cfg, zaptest.NewLogger(t)).LoadTerraformExtras(context.Background()))
+
+			assert.Equal(t, tc.port, cfg.InternalIngressNodePort)
+			assert.Equal(t, tc.cidrs, cfg.InternalIngressAllowedCIDRs)
+		})
+	}
+}
+
 func TestResolveTFVarsPath(t *testing.T) {
 	t.Run("file exists at configured path", func(t *testing.T) {
 		tmpDir := t.TempDir()

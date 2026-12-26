@@ -713,3 +713,26 @@ re-apply per node. No reboot, no drain, no service restart.
 To stop the flow quickly without touching Talos at all, remove the listener on
 the platform side. The node then retries against a closed port indefinitely and
 harmlessly.
+
+## LAN-only port for the internal gateway
+
+HAProxy can forward `:8443` to the NodePort of the cluster's internal gateway,
+passing TLS through. It is off until `terraform.tfvars` has both settings:
+
+```hcl
+internal_ingress_nodeport      = 30643
+internal_ingress_allowed_cidrs = ["192.168.1.0/24", "100.64.0.0/10"]
+```
+
+- Each range must sit inside RFC 1918 or `100.64.0.0/10`, and the port must be a
+  NodePort (30000-32767) that neither public gateway port uses.
+- Sources outside the list are rejected. The list is a second barrier: the
+  first is that the router does not forward `8443`. Never add that forward.
+- A tailnet client keeps its `100.64.0.0/10` address here, because the subnet
+  router is this same host.
+- The `:80`, `:443`, `:6443` and `:50000` frontends render as before.
+
+To turn it on, add the two lines with `talops secrets edit tfvars`, commit the
+re-sealed file, then read `talops haproxy plan`: the only differences must be
+the `internal-ingress` frontend and `ingress-internal` backend. Then
+`talops haproxy apply`. To turn it off, remove both lines and apply again.

@@ -97,6 +97,18 @@ variable "ingress_tls_nodeport" {
   default = null
 }
 
+variable "internal_ingress_nodeport" {
+  description = "NodePort of the internal gateway. When set, HAProxy forwards its :8443 to it. Read by talops, not by Terraform."
+  type        = number
+  default     = null
+}
+
+variable "internal_ingress_allowed_cidrs" {
+  description = "Source CIDRs allowed to reach HAProxy :8443. Required when internal_ingress_nodeport is set."
+  type        = list(string)
+  default     = []
+}
+
 # CONTROL PLANE CONFIGURATION
 # This is a LIST of objects - add more objects to scale up
 variable "talos_control_configuration" {

@@ -865,6 +865,12 @@ func (m *Manager) ApplyTerraformExtras(data []byte) error {
 			m.config.IngressTLSNodePort = v
 		}
 	}
+	if m.config.InternalIngressNodePort == 0 {
+		m.config.InternalIngressNodePort = extractSimpleIntField(content, "internal_ingress_nodeport")
+	}
+	if len(m.config.InternalIngressAllowedCIDRs) == 0 {
+		m.config.InternalIngressAllowedCIDRs = parseTFVarsStringList(content, "internal_ingress_allowed_cidrs")
+	}
 
 	// Proxmox node IPs map
 	if len(m.config.ProxmoxNodeIPs) == 0 {
