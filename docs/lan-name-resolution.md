@@ -32,7 +32,7 @@ with the code field replaced by asterisks of the same length.
 **Failure that prompted this.** The Windows workstation (`JakeGamingPC`,
 `192.168.1.197`) could not open `crew.prd.jdwlabs.com`: Chrome showed
 `ERR_CONNECTION_RESET` / `ERR_CONNECTION_TIMED_OUT`. It was using the
-gateway's DNS (IPv4 and IPv6 RDNSS), got `104.53.12.62`, and the WAN hairpin
+gateway's DNS (IPv4 and IPv6 RDNSS), got `<WAN-IP>`, and the WAN hairpin
 does not work for that name. Names such as `alertmanager.jdwlabs.com` do
 hairpin, so the symptom is name-specific and easy to misread as a cluster
 fault.
@@ -70,13 +70,13 @@ $ dig +short google.com @192.168.1.199
 
 $ dig +short cluster.jdwlabs.com @192.168.1.254
 jdwlabs.com.
-104.53.12.62                                        # gateway: still the public answer, unchanged
+<WAN-IP>                                        # gateway: still the public answer, unchanged
 
 $ resolvectl status eth0 | grep -E 'DNS Servers|Current'
 Current DNS Server: 2600:1700:3b40:cd0::1
        DNS Servers: 192.168.1.254 2600:1700:3b40:cd0::1   # DHCP + IPv6 RA both hand out the gateway
 $ getent hosts cluster.jdwlabs.com
-104.53.12.62    jdwlabs.com cluster.jdwlabs.com     # so this client gets the WAN answer
+<WAN-IP>    jdwlabs.com cluster.jdwlabs.com     # so this client gets the WAN answer
 
 $ curl -sk -o /dev/null -w '%{http_code} %{remote_ip}\n' --resolve cluster.jdwlabs.com:6443:192.168.1.199 https://cluster.jdwlabs.com:6443/version
 401 192.168.1.199                                   # apiserver behind HAProxy healthy
@@ -103,11 +103,11 @@ identically, including the exact CNAME chain and the WAN address:
 ```
 $ nslookup cluster.jdwlabs.com 192.168.1.254
 cluster.jdwlabs.com  canonical name = jdwlabs.com.
-jdwlabs.com          Address: 104.53.12.62
+jdwlabs.com          Address: <WAN-IP>
 
 $ nslookup randomtestname123.jdwlabs.com 192.168.1.254   # wildcard proof
 randomtestname123.jdwlabs.com  canonical name = jdwlabs.com.
-jdwlabs.com                    Address: 104.53.12.62
+jdwlabs.com                    Address: <WAN-IP>
 
 $ curl -sk -m5 -o /dev/null -w "%{http_code} exit=%{exitcode}" https://cluster.jdwlabs.com:6443/version
 000 exit=7                              # WAN forward deliberately closed — no path without an override
@@ -116,7 +116,7 @@ $ curl -sk -o /dev/null -w "%{http_code} remote=%{remote_ip}" https://192.168.1.
 401 remote=192.168.1.199                # apiserver itself is healthy
 
 $ curl -s -o /dev/null -w "%{http_code} remote=%{remote_ip}" https://alertmanager.jdwlabs.com/
-200 remote=104.53.12.62                 # hairpin still covers service names with no override
+200 remote=<WAN-IP>                 # hairpin still covers service names with no override
 ```
 
 Nothing here contradicts the 2026-08-04 findings; this is corroboration from
@@ -124,9 +124,9 @@ an independent vantage point, not a revision.
 
 | Name | Public resolver | Gateway resolver (`192.168.1.254`) | Workstation `hosts` |
 | --- | --- | --- | --- |
-| `jdwlabs.com` | `104.53.12.62` | `104.53.12.62` | — |
-| `cluster.jdwlabs.com` | CNAME → apex → `104.53.12.62` | same | `192.168.1.199` |
-| `<anything>.jdwlabs.com` | `104.53.12.62` (wildcard) | same | ~22 names pinned to `192.168.1.199` |
+| `jdwlabs.com` | `<WAN-IP>` | `<WAN-IP>` | — |
+| `cluster.jdwlabs.com` | CNAME → apex → `<WAN-IP>` | same | `192.168.1.199` |
+| `<anything>.jdwlabs.com` | `<WAN-IP>` (wildcard) | same | ~22 names pinned to `192.168.1.199` |
 | `pve<n>.attlocal.net` | `NXDOMAIN` | the host's LAN address | — |
 
 Two facts fall out of that table and they set the whole scope of the work.
@@ -151,7 +151,7 @@ hairpinning out to the WAN address and back:
 
 ```
 $ curl -s -o /dev/null -w "%{http_code} remote=%{remote_ip}" https://alertmanager.jdwlabs.com/
-200 remote=104.53.12.62          # no hosts entry for this name — it works anyway
+200 remote=<WAN-IP>          # no hosts entry for this name — it works anyway
 ```
 
 The entries are a latency and hairpin-dependency optimisation for those names,
@@ -164,7 +164,7 @@ and that forward was deliberately removed:
 $ curl -k -o /dev/null -w "%{http_code} remote=%{remote_ip}" https://cluster.jdwlabs.com:6443/version
 401 remote=192.168.1.199         # hosts entry honoured — healthy apiserver
 
-$ curl -k --resolve cluster.jdwlabs.com:6443:104.53.12.62 https://cluster.jdwlabs.com:6443/version
+$ curl -k --resolve cluster.jdwlabs.com:6443:<WAN-IP> https://cluster.jdwlabs.com:6443/version
 000                              # what a machine without the entry gets
 ```
 
@@ -318,7 +318,7 @@ ipconfig /flushdns
 Also set the IPv6 servers on the same adapter to the same two addresses'
 IPv6 equivalents or, simpler, to none — `Set-DnsClientServerAddress` with
 `-AddressFamily IPv6 -ResetServerAddresses` still leaves RDNSS in play, so
-if `nslookup` below keeps returning `104.53.12.62`, disable IPv6 on the
+if `nslookup` below keeps returning `<WAN-IP>`, disable IPv6 on the
 adapter (`Disable-NetAdapterBinding -InterfaceAlias "Ethernet" -ComponentID ms_tcpip6`)
 and re-test. Undo: `Set-DnsClientServerAddress -InterfaceAlias "Ethernet" -ResetServerAddresses`.
 
@@ -369,9 +369,9 @@ DNS → replace the list with `192.168.1.199` and `192.168.1.254`. Or
 ```bash
 nslookup cluster.jdwlabs.com          # expect 192.168.1.199, server 192.168.1.199
 kubectl get nodes                     # all 8 nodes — kubeconfig server must be https://cluster.jdwlabs.com:6443, not the IP
-nslookup cluster.jdwlabs.com 8.8.8.8  # expect 104.53.12.62 — public unchanged
+nslookup cluster.jdwlabs.com 8.8.8.8  # expect <WAN-IP> — public unchanged
 curl -o /dev/null -w "%{http_code} remote=%{remote_ip}\n" \
-  --resolve alertmanager.jdwlabs.com:443:104.53.12.62 https://alertmanager.jdwlabs.com/   # 200 remote=104.53.12.62
+  --resolve alertmanager.jdwlabs.com:443:<WAN-IP> https://alertmanager.jdwlabs.com/   # 200 remote=<WAN-IP>
 ```
 
 Note the `kubectl` caveat: a kubeconfig whose `server:` is
@@ -500,7 +500,7 @@ rather than a description:
 4. Only then remove the entry from the workstation, and re-verify **after**
    removal, not before.
 5. Confirm public resolution is unchanged and ingress still works:
-   `curl --resolve <name>:443:104.53.12.62 https://<name>/`.
+   `curl --resolve <name>:443:<WAN-IP> https://<name>/`.
 
 The service-name entries can be dropped at any point, independently — hairpin
 covers them, and the wildcard override in
@@ -548,12 +548,12 @@ isn't actually in the client's path proves nothing here.
       the check that actually matters: it proves a machine with no manual
       override reaches the apiserver, which is the whole point of the ticket.
 - [ ] `nslookup cluster.jdwlabs.com 8.8.8.8` (or `dig @1.1.1.1
-      cluster.jdwlabs.com`) returns `104.53.12.62`, proving public resolution
+      cluster.jdwlabs.com`) returns `<WAN-IP>`, proving public resolution
       is unchanged. `--resolve` below pins the address in curl's own cache and
       consults no resolver at all, so it cannot stand in for this check.
 - [ ] `curl -o /dev/null -w "%{http_code} remote=%{remote_ip}" --resolve
-      alertmanager.jdwlabs.com:443:104.53.12.62
-      https://alertmanager.jdwlabs.com/` returns `200 remote=104.53.12.62`,
+      alertmanager.jdwlabs.com:443:<WAN-IP>
+      https://alertmanager.jdwlabs.com/` returns `200 remote=<WAN-IP>`,
       proving the WAN path and ingress still serve the site. Use port `443`,
       not `6443` — the Kubernetes apiserver's WAN forward was deliberately
       removed (see above), so a `6443` check against the WAN address always
