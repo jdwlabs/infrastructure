@@ -448,8 +448,10 @@ at a time.
 
 ### iSCSI rollback
 
-Per node, and immediately if step 2 or 3 fails: upgrade back to the Image
-Factory installer the fleet runs today —
+If step 2 does not show the forked version, or the extensions cannot be read, do
+not roll back: leave the node drained, stop and ask. If step 2 shows that the
+fork booted and step 3 fails, roll that node back immediately: upgrade back to
+the Image Factory installer the fleet runs today —
 
 ```bash
 talosctl -n <worker-ip> upgrade \

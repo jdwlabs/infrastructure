@@ -219,7 +219,8 @@ talosctl -n <ip> get extensions
    must re-unseal itself) — carried from
    [scenarios/cp-memory-resize.md](../scenarios/cp-memory-resize.md).
 8. **Baseline captured.** Record, per node, what "healthy" looks like now so
-   the post-checks have something to compare against:
+   the post-checks have something to compare against. Record it again before
+   each version step; compare only with the baseline from the current step:
 
    ```bash
    kubectl get nodes -o wide
@@ -446,14 +447,24 @@ After it, stop before the next step or worker and ask.
 
 In each case do not start another worker.
 
-- **Before step 8**, or step 8 failed: `kubectl uncordon N`, start a server
-  stopped in step 6, then do steps 11 and 12. If the backup in step 6 failed,
-  tell the owner and ask before trying again. If step 8 got as far as installing
-  the image, tell the owner: it may boot at the next restart.
-- **The node is wrong or not Ready after step 8**: `talosctl -n X rollback`,
-  then steps 10 to 12. If the Talos API does not answer, or the node is not Ready
-  10 minutes after the rollback, stop and ask; see
-  [Rollback and recovery](#rollback-and-recovery).
+- **Before step 8**, or step 8 was refused before installing the image:
+  `kubectl uncordon N`, start a server stopped in step 6, then do steps 11 and
+  12. If the backup in step 6 failed, tell the owner and ask before trying again.
+- **Step 8 failed later, or the node is wrong or not Ready after it**, which
+  includes any failure of step 8 where nobody can tell whether the image was
+  installed: first check what the node runs, with `talosctl -n X version` and
+  `talosctl -n X get extensions` (the `schematic` entry), against the baseline
+  from gate 8.
+  - **Both were read and either one changed**: `talosctl -n X rollback`, then
+    steps 10 to 12. If the node is not Ready 10 minutes after the rollback, stop
+    and ask.
+  - **Neither changed, or either cannot be read**: do not roll back. Leave the
+    node cordoned, stop and ask, saying that it is cordoned and that the image
+    may be installed and boot at the next restart. If the owner confirms the
+    node is healthy on what it ran before, `kubectl uncordon N`, start a server
+    stopped in step 6, then do steps 11 and 12.
+
+  See [Rollback and recovery](#rollback-and-recovery).
 
 ## Automating the sequence with `talops upgrade`
 
@@ -479,10 +490,10 @@ Image Factory nocloud installer
 with `@sha256:` and 64 hex characters). Any other image, including another
 platform, secure boot and the forked `ghcr.io/jdwlabs/talos-installer`, is
 refused before any node is contacted, because the run could not tell whether a
-node had booted it. `--plan` (or the global `--dry-run`) reads each node's Talos version
-and schematic and logs the action it would take.
-Without `--auto-approve` it asks before the first node. For each node,
-control planes then workers, each by VMID, it:
+node had booted it. `--plan` (or the global `--dry-run`) reads each node's Talos
+version and schematic and logs the action it would take. Without
+`--auto-approve` it asks before the first node. For each node, control planes
+then workers, each by VMID, it:
 
 1. Reads the node's Talos version and its `schematic` extension
    (`talosctl get extensions`). If either cannot be read, the run stops with the
@@ -496,8 +507,8 @@ control planes then workers, each by VMID, it:
    `--force`).
 5. Waits up to 10 minutes for the node to report the target version and
    schematic. The upgrade call returns before the reboot, so this is what proves
-   the node rebooted into the new image. A control plane that comes back on a different IP
-   fails here, because the old IP never answers.
+   the node rebooted into the new image. A control plane that comes back on a
+   different IP fails here, because the old IP never answers.
 6. Control planes: waits up to 10 minutes for the upgraded node's own etcd
    member list to show every control plane.
 7. Waits up to 10 minutes for the node to be Ready.
@@ -508,9 +519,9 @@ control planes then workers, each by VMID, it:
    abort the run as "could not be verified".
 
 Any failure aborts the whole run, names the node and says what the run changed
-on it. It suggests `talosctl rollback` only when an upgrade was requested. The audit log records `UPGRADE-START`, one
-`UPGRADE-NODE` per node, and `UPGRADE-END` with `status=success` or
-`status=failed`.
+on it. It suggests `talosctl rollback` only when an upgrade was requested. The
+audit log records `UPGRADE-START`, one `UPGRADE-NODE` per node, and
+`UPGRADE-END` with `status=success` or `status=failed`.
 
 It does **not** run the CP memory gate, the VXLAN offload re-check, the
 cross-node TCP verification or the soak. Run it one node at a time with
@@ -679,10 +690,14 @@ Ordered cheapest to most invasive.
 - **Single node, new version misbehaving**: `talosctl -n X rollback` reverts
   that node to the previous installation (it is a real talosctl subcommand;
   `talosctl rollback --help` confirms "Rollback a node to the previous
-  installation"). What `talops upgrade` says about it depends on the failure:
-  follow the advice in the error, and confirm the node's version or schematic
-  changed before rolling back one that never reported the target. Stop the run —
-  do not continue to the next node.
+  installation"). Roll back only once both the node's version and schematic
+  were read and either one is confirmed changed from the baseline (gate 8). If
+  neither changed, or either cannot be read, do not roll back: stop and ask. On
+  a control plane, first confirm both other etcd members are healthy; if not,
+  stop and ask. For a worker, follow [Giving up](#giving-up), which says what to
+  do about the cordon. `talops upgrade` names in its error what the node ran
+  before, when it has not confirmed the target. Stop the run — do not continue
+  to the next node.
 - **Node does not come back at all**: use the Proxmox console to see where
   boot stopped. The pattern used elsewhere in this repo for an unreachable
   node is console + `talosctl apply-config` with the last-known-good config
@@ -724,8 +739,12 @@ Ordered cheapest to most invasive.
 - etcd healthy members < 2, or a rebooted CP absent from the mesh after
   10 minutes → stop; treat as an incident.
 - A node fails to reach Ready within ~10 minutes of the upgrade returning →
-  stop, roll that node back, investigate. Ten minutes is the per-gate timeout
-  `talops upgrade` uses (`upgradeNodeTimeout`).
+  stop and investigate. Roll it back only once both its version and schematic
+  were read and either one is confirmed changed; if neither changed, or either
+  cannot be read, stop and ask (see
+  [Rollback and recovery](#rollback-and-recovery), and for a worker
+  [Giving up](#giving-up)). Ten minutes is the per-gate timeout `talops upgrade`
+  uses (`upgradeNodeTimeout`).
 - Longhorn volumes still degraded after the heal wait → stop before the next
   worker.
 - Cross-node pod TCP fails while ICMP passes → the VXLAN offload settings did
