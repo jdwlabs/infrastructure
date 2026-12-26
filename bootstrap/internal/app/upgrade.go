@@ -223,6 +223,10 @@ func (app *App) upgradeOneNode(ctx context.Context, entry upgradeNodeEntry, targ
 	if err != nil {
 		return fmt.Errorf("cannot tell what %s is running, so it was left untouched: %w", entry.IP, err)
 	}
+	if target.unprovable(current) {
+		return fmt.Errorf("%s runs %s but reports no schematic, so it was left untouched: "+
+			"check `talosctl get extensions` on it", entry.IP, current.version)
+	}
 	alreadyAtTarget := target.matches(current)
 	if alreadyAtTarget {
 		log.Info("node already at target release and schematic, running post-upgrade checks only",
@@ -440,9 +444,17 @@ func (t upgradeTarget) matches(n nodeInstall) bool {
 	return n.version == t.release && n.schematic == t.schematic
 }
 
-// readNodeInstall fails on an empty version, which leaves the node unknown. An
-// empty schematic is deliberately not an error: the extensions were read and
-// none is a schematic, so the node is known not to be at the target.
+// unprovable reports a node at the target release whose schematic reads empty.
+// Upgrading it could not be verified: if the extensions list was merely not
+// populated yet, the schematic would appear and satisfy the post-upgrade wait
+// before any reboot. At another release the version proves the reboot.
+func (t upgradeTarget) unprovable(n nodeInstall) bool {
+	return n.version == t.release && n.schematic == ""
+}
+
+// readNodeInstall fails on an empty version, which leaves the node unknown. It
+// passes an empty schematic on, because whether that is safe to act on depends
+// on the version: see unprovable.
 func readNodeInstall(ctx context.Context, deps upgradeDeps, ip net.IP) (nodeInstall, error) {
 	version, err := deps.NodeVersion(ctx, ip)
 	if err != nil {
@@ -473,6 +485,9 @@ func (app *App) printUpgradePlan(plan []upgradeNodeEntry, target upgradeTarget, 
 		case err != nil:
 			action = "none (cannot read node; a run stops here)"
 			app.Logger.Warn("could not read node", zap.String("ip", entry.IP.String()), zap.Error(err))
+		case target.unprovable(current):
+			action = "none (no schematic at the target release; a run stops here)"
+			app.Logger.Warn("node reports no schematic, check `talosctl get extensions`", zap.String("ip", entry.IP.String()))
 		case target.matches(current):
 			action = "skip (already at target)"
 		}
