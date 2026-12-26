@@ -420,14 +420,14 @@ is refused. A node is upgraded unless it already reports both the target's Talos
 version and its schematic, and the run stops if either cannot be read.
 
 talops itself only cordons a worker. Talos then drains the node during the
-upgrade and reboots it even if that drain failed, so drain a worker yourself
-before upgrading it.
+upgrade and reboots it even if some pods could not be evicted, so drain a
+worker yourself before upgrading it.
 
 Workers are cordoned before upgrade and uncordoned afterwards; the command
 waits for Longhorn volume health before proceeding to the next worker.
 
-On any failure the run aborts immediately. Use 'talosctl rollback' on the
-affected node to restore it to the previous installer.`,
+On any failure the run aborts immediately. Follow the advice in the error
+message about the affected node.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer cancel()
