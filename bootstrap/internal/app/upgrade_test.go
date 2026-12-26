@@ -660,6 +660,10 @@ func TestRunUpgrade_EtcdGateQueriesUpgradedNode(t *testing.T) {
 // TestRunUpgrade_RollbackAdvice verifies a rollback is suggested only when an
 // upgrade was requested, so a healthy node is not rolled back.
 func TestRunUpgrade_RollbackAdvice(t *testing.T) {
+	saved := upgradeNodeTimeout
+	upgradeNodeTimeout = 50 * time.Millisecond
+	defer func() { upgradeNodeTimeout = saved }()
+
 	const suggest = "use `talosctl rollback` on that node if needed"
 	tests := []struct {
 		name    string
@@ -674,6 +678,8 @@ func TestRunUpgrade_RollbackAdvice(t *testing.T) {
 		{"upgrade request fails", "v1.12.3",
 			func(m *mockUpgradeDeps) { m.upgradeError = map[string]bool{"192.168.1.41": true} },
 			"may not have reached the node"},
+		{"node never reports the target", "v1.12.3", func(m *mockUpgradeDeps) { m.stuck = true },
+			"only if its version or schematic changed"},
 		{"gate fails after upgrading", "v1.12.3", func(m *mockUpgradeDeps) { m.readyErr = errors.New("timeout") }, suggest},
 		{"gate fails on a node already at target", "v1.13.4",
 			func(m *mockUpgradeDeps) { m.longhornErr = errors.New("degraded") }, "this run did not upgrade the node"},
