@@ -989,23 +989,40 @@ func parseTFVarsMap(content, key string) map[string]string {
 
 // parseTFVarsStringList extracts a []string from an HCL list literal.
 // Matches: key = ["v1", "v2"]
-// Returns nil if the key is not found or the list is empty.
+// Returns nil if the key is not found, the list is empty or it never closes.
+// It walks the list rather than matching it, because an entry someone commented
+// out must not stay live: these lists are source allow-lists.
 func parseTFVarsStringList(content, key string) []string {
-	re := regexp.MustCompile(`(?m)^` + key + `\s*=\s*\[([^\]]*)\]`)
-	matches := re.FindStringSubmatch(content)
-	if len(matches) < 2 {
+	loc := regexp.MustCompile(`(?m)^` + key + `\s*=\s*\[`).FindStringIndex(content)
+	if loc == nil {
 		return nil
 	}
 
-	itemRe := regexp.MustCompile(`"([^"]*)"`)
-	items := itemRe.FindAllStringSubmatch(matches[1], -1)
-	if len(items) == 0 {
-		return nil
+	var result []string
+	for rest := content[loc[1]:]; rest != ""; {
+		switch {
+		case rest[0] == ']':
+			return result
+		case rest[0] == '"':
+			end := 1
+			for end < len(rest) && rest[end] != '"' {
+				if rest[end] == '\\' {
+					end++
+				}
+				end++
+			}
+			if end >= len(rest) {
+				return nil
+			}
+			result = append(result, rest[1:end])
+			rest = rest[end+1:]
+		case rest[0] == '#' || strings.HasPrefix(rest, "//"):
+			_, rest, _ = strings.Cut(rest, "\n")
+		case strings.HasPrefix(rest, "/*"):
+			_, rest, _ = strings.Cut(rest[2:], "*/")
+		default:
+			rest = rest[1:]
+		}
 	}
-
-	result := make([]string, 0, len(items))
-	for _, m := range items {
-		result = append(result, m[1])
-	}
-	return result
+	return nil
 }
