@@ -678,9 +678,10 @@ Ordered cheapest to most invasive.
 - **Single node, new version misbehaving**: `talosctl -n X rollback` reverts
   that node to the previous installation (it is a real talosctl subcommand;
   `talosctl rollback --help` confirms "Rollback a node to the previous
-  installation"). This is the hint `talops upgrade` emits on
-  failure: *"use `talosctl rollback` on that node if needed"*. Roll back the
-  failed node and stop the run — do not continue to the next node.
+  installation"). What `talops upgrade` says about it depends on the failure:
+  follow the advice in the error, and confirm the node's version or schematic
+  changed before rolling back one that never reported the target. Stop the run —
+  do not continue to the next node.
 - **Node does not come back at all**: use the Proxmox console to see where
   boot stopped. The pattern used elsewhere in this repo for an unreachable
   node is console + `talosctl apply-config` with the last-known-good config
