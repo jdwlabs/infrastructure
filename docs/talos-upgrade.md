@@ -490,10 +490,10 @@ Image Factory nocloud installer
 with `@sha256:` and 64 hex characters). Any other image, including another
 platform, secure boot and the forked `ghcr.io/jdwlabs/talos-installer`, is
 refused before any node is contacted, because the run could not tell whether a
-node had booted it. `--plan` (or the global `--dry-run`) reads each node's Talos version
-and schematic and logs the action it would take.
-Without `--auto-approve` it asks before the first node. For each node,
-control planes then workers, each by VMID, it:
+node had booted it. `--plan` (or the global `--dry-run`) reads each node's Talos
+version and schematic and logs the action it would take. Without
+`--auto-approve` it asks before the first node. For each node, control planes
+then workers, each by VMID, it:
 
 1. Reads the node's Talos version and its `schematic` extension
    (`talosctl get extensions`). If either cannot be read, the run stops with the
@@ -507,8 +507,8 @@ control planes then workers, each by VMID, it:
    `--force`).
 5. Waits up to 10 minutes for the node to report the target version and
    schematic. The upgrade call returns before the reboot, so this is what proves
-   the node rebooted into the new image. A control plane that comes back on a different IP
-   fails here, because the old IP never answers.
+   the node rebooted into the new image. A control plane that comes back on a
+   different IP fails here, because the old IP never answers.
 6. Control planes: waits up to 10 minutes for the upgraded node's own etcd
    member list to show every control plane.
 7. Waits up to 10 minutes for the node to be Ready.
@@ -519,9 +519,9 @@ control planes then workers, each by VMID, it:
    abort the run as "could not be verified".
 
 Any failure aborts the whole run, names the node and says what the run changed
-on it. It suggests `talosctl rollback` only when an upgrade was requested. The audit log records `UPGRADE-START`, one
-`UPGRADE-NODE` per node, and `UPGRADE-END` with `status=success` or
-`status=failed`.
+on it. It suggests `talosctl rollback` only when an upgrade was requested. The
+audit log records `UPGRADE-START`, one `UPGRADE-NODE` per node, and
+`UPGRADE-END` with `status=success` or `status=failed`.
 
 It does **not** run the CP memory gate, the VXLAN offload re-check, the
 cross-node TCP verification or the soak. Run it one node at a time with
