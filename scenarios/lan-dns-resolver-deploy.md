@@ -177,10 +177,10 @@ short form:
 ```bash
 nslookup cluster.jdwlabs.com                       # expect 192.168.1.199
 kubectl get nodes                                   # expect all 8 nodes, from a 2nd LAN machine with no hosts entry
-nslookup cluster.jdwlabs.com 8.8.8.8                # expect 104.53.12.62 — public resolution unaffected
+nslookup cluster.jdwlabs.com 8.8.8.8                # expect <WAN-IP> — public resolution unaffected
 curl -o /dev/null -w "%{http_code} remote=%{remote_ip}" \
-  --resolve alertmanager.jdwlabs.com:443:104.53.12.62 \
-  https://alertmanager.jdwlabs.com/                 # expect 200 remote=104.53.12.62 — WAN ingress unaffected
+  --resolve alertmanager.jdwlabs.com:443:<WAN-IP> \
+  https://alertmanager.jdwlabs.com/                 # expect 200 remote=<WAN-IP> — WAN ingress unaffected
 ```
 
 ## Step 6 — Remove the workstation `hosts` entries (human, after re-verification)

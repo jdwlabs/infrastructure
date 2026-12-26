@@ -261,7 +261,7 @@ configured once for all five nodes. Renewal would be entirely native:
 It was rejected on three grounds, in order of weight:
 
 1. **Reachability is worse, not better.** `pve<n>.jdwlabs.com` is currently
-   answered by the public wildcard (`104.53.12.62`) for every client on this
+   answered by the public wildcard (`<WAN-IP>`) for every client on this
    LAN, and by the dnsmasq resolver on `192.168.1.199` — which points the
    *whole* `jdwlabs.com` domain at itself — for any client configured to use
    it. Making the name reach a hypervisor needs explicit per-host exception

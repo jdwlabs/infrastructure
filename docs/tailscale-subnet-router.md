@@ -185,7 +185,7 @@ condition on all four ports:
 
 ```bash
 for p in 6443 50000 22 9000; do
-  timeout 5 bash -c "</dev/tcp/104.53.12.62/${p}" 2>/dev/null \
+  timeout 5 bash -c "</dev/tcp/<WAN-IP>/${p}" 2>/dev/null \
     && echo "${p} OPEN - investigate" || echo "${p} refused"
 done
 ```
