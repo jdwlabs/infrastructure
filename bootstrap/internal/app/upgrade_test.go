@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -169,7 +170,7 @@ func TestUpgradeTargetMatches(t *testing.T) {
 		{"prerelease node is not the release", testTargetImage, "v1.13.4-rc.1", testSchematic, false},
 		{"release node is not the prerelease", testTargetImage + "-rc.1", "v1.13.4", testSchematic, false},
 		{"prerelease target", testTargetImage + "-beta.0", "v1.13.4-beta.0", testSchematic, true},
-		{"digest", testTargetImage + "@sha256:abc123", "v1.13.4", testSchematic, true},
+		{"digest", testTargetImage + "@sha256:" + strings.Repeat("a", 64), "v1.13.4", testSchematic, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -197,6 +198,8 @@ func TestRunUpgrade_RefusesUnverifiableImages(t *testing.T) {
 		testInstallerRepo + ":",
 		testInstallerRepo + "@sha256:abc123",
 		testInstallerRepo + ":latest",
+		testTargetImage + "@sha256:abc123",
+		testTargetImage + "@sha256:" + strings.Repeat("a", 65),
 		testInstallerRepo + ":1.13.4",
 		testInstallerRepo + ":v1.13.4-iscsi.1",
 	} {
