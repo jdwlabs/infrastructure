@@ -431,7 +431,7 @@ func parseNodeIPs(raw string) ([]net.IP, error) {
 // here tells them apart. It captures its schematic ID and Talos release. A digest is allowed but not
 // checked against what a node reports.
 var factoryInstallerRe = regexp.MustCompile(`^factory\.talos\.dev/nocloud-installer/` +
-	`([0-9a-f]{64}):(v\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?)(?:@sha256:[0-9a-f]+)?$`)
+	`([0-9a-f]{64}):(v\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?)(?:@sha256:[0-9a-f]{64})?$`)
 
 // upgradeTarget is an installer image together with what a node reports once
 // it has booted it.
