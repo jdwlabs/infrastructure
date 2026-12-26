@@ -473,20 +473,22 @@ talops upgrade                              # every node, after a y/N prompt
 
 It refuses to run before bootstrap has completed and takes the target from
 `installer_image` in tfvars unless `--image` is given. It accepts only a tagged
-Image Factory installer
-(`factory.talos.dev/<platform>-installer/<schematic>:<talos version>`). Any
-other image, including the forked `ghcr.io/jdwlabs/talos-installer`, is refused
-before any node is contacted, because the run could not tell whether a node had
-booted it. `--plan` (or the global `--dry-run`) reads each node's Talos version
+Image Factory nocloud installer
+(`factory.talos.dev/nocloud-installer/<schematic>:<talos version>`, optionally
+with `@sha256:` and 64 hex characters). Any other image, including another
+platform, secure boot and the forked `ghcr.io/jdwlabs/talos-installer`, is
+refused before any node is contacted, because the run could not tell whether a
+node had booted it. `--plan` (or the global `--dry-run`) reads each node's Talos version
 and schematic and logs the action it would take.
 Without `--auto-approve` it asks before the first node. For each node,
 control planes then workers, each by VMID, it:
 
 1. Reads the node's Talos version and its `schematic` extension
    (`talosctl get extensions`). If either cannot be read, the run stops with the
-   node untouched. The node is skipped only when both match the target, so a
-   different schematic at the same Talos version upgrades and reboots it; check
-   `--plan` first.
+   node untouched. It also stops when the node runs the target version but
+   reports no schematic. The node is skipped only when both match the target, so
+   a different schematic at the same Talos version upgrades and reboots it;
+   check `--plan` first.
 2. Resolves the Kubernetes node name. Failure aborts with the node untouched.
 3. Cordons workers.
 4. Triggers the upgrade over the Talos machine API (no `--stage`, no
@@ -504,8 +506,8 @@ control planes then workers, each by VMID, it:
    CRD does not exist, and kubectl errors that persist until the timeout
    abort the run as "could not be verified".
 
-Any failure aborts the whole run, names the node and suggests
-`talosctl rollback`. The audit log records `UPGRADE-START`, one
+Any failure aborts the whole run, names the node and says what the run changed
+on it. It suggests `talosctl rollback` only when an upgrade was requested. The audit log records `UPGRADE-START`, one
 `UPGRADE-NODE` per node, and `UPGRADE-END` with `status=success` or
 `status=failed`.
 
