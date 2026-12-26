@@ -321,7 +321,7 @@ func TestConfig() *Config {
 	cfg.HAProxyIP = net.ParseIP("192.168.1.199")
 	cfg.HAProxyLoginUser = "root"
 	cfg.HAProxyStatsUser = "admin"
-	cfg.HAProxyStatsPassword = "admin"
+	cfg.HAProxyStatsPassword = "not-a-real-password"
 	cfg.KubernetesVersion = "v1.37.1"
 	cfg.TalosVersion = "v1.14.4"
 	cfg.InstallerImage = "factory.talos.dev/nocloud-installer/test:v1.14.4"
