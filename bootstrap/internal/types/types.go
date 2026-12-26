@@ -208,6 +208,11 @@ type Config struct {
 	IngressHTTPNodePort int `json:"ingress_http_node_port"`
 	IngressTLSNodePort  int `json:"ingress_tls_node_port"`
 
+	// NodePort of the internal gateway, forwarded from HAProxy :8443 to the
+	// listed sources only. Zero means no such frontend.
+	InternalIngressNodePort     int      `json:"internal_ingress_node_port,omitempty"`
+	InternalIngressAllowedCIDRs []string `json:"internal_ingress_allowed_cidrs,omitempty"`
+
 	// Proxmox connection
 	ProxmoxSSHUser     string            `json:"proxmox_ssh_user"`
 	ProxmoxSSHHost     string            `json:"proxmox_ssh_host"`

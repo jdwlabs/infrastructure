@@ -571,3 +571,112 @@ func TestConfig_Generate_InvalidAdminCIDR(t *testing.T) {
 		t.Errorf("error = %v, want containing 'invalid admin CIDR'", err)
 	}
 }
+
+func TestConfig_Generate_InternalIngress(t *testing.T) {
+	base := Config{
+		HAProxyIP:       net.ParseIP("192.168.1.237"),
+		ControlPlanes:   []Backend{{VMID: 201, IP: net.ParseIP("192.168.1.201")}},
+		IngressNodes:    []Backend{{VMID: 301, IP: net.ParseIP("192.168.1.211")}},
+		IngressHTTPPort: 30180,
+		IngressTLSPort:  30543,
+	}
+	off, err := base.Generate()
+	if err != nil {
+		t.Fatalf("Generate() unexpected error: %v", err)
+	}
+	if strings.Contains(off, "8443") || strings.Contains(off, "internal") {
+		t.Error("internal ingress rendered without being asked for")
+	}
+
+	// A source list alone must not open anything.
+	listOnly := base
+	listOnly.InternalAllowedCIDRs = []string{"192.168.1.0/24"}
+	if got, err := listOnly.Generate(); err != nil || got != off {
+		t.Errorf("source list without a port changed the config (err %v)", err)
+	}
+
+	on := listOnly
+	on.InternalIngressPort = 30643
+	on.InternalAllowedCIDRs = []string{"192.168.1.0/24", "100.64.0.0/10"}
+	got, err := on.Generate()
+	if err != nil {
+		t.Fatalf("Generate() unexpected error: %v", err)
+	}
+	// Appending only is what keeps every existing frontend as it was.
+	if !strings.HasPrefix(got, strings.TrimRight(off, "\n")) {
+		t.Error("enabling internal ingress changed the existing sections")
+	}
+	for _, want := range []string{
+		"bind 192.168.1.237:8443",
+		"tcp-request connection reject unless { src 192.168.1.0/24 100.64.0.0/10 }",
+		"tcp-check connect port 30643",
+		"server ingress-301 192.168.1.211:30643 check",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("config missing %q", want)
+		}
+	}
+
+	for name, cidrs := range map[string][]string{"no list": nil, "bad entry": {"192.168.1.0"}} {
+		bad := on
+		bad.InternalAllowedCIDRs = cidrs
+		if _, err := bad.Generate(); err == nil {
+			t.Errorf("%s: Generate() succeeded, want an error", name)
+		}
+	}
+}
+
+func TestConfigFromClusterState_InternalIngress(t *testing.T) {
+	cfg := &types.Config{
+		HAProxyIP:                   net.ParseIP("192.168.1.237"),
+		InternalIngressNodePort:     30643,
+		InternalIngressAllowedCIDRs: []string{"192.168.1.0/24"},
+	}
+	got := ConfigFromClusterState(cfg, &types.ClusterState{})
+	if got.InternalIngressPort != 30643 || len(got.InternalAllowedCIDRs) != 1 {
+		t.Errorf("internal ingress settings not carried over: %d %v", got.InternalIngressPort, got.InternalAllowedCIDRs)
+	}
+}
+
+func TestConfig_Generate_InternalIngressLimits(t *testing.T) {
+	config := func(port int, cidrs ...string) *Config {
+		return &Config{
+			HAProxyIP:            net.ParseIP("192.168.1.237"),
+			ControlPlanes:        []Backend{{VMID: 201, IP: net.ParseIP("192.168.1.201")}},
+			IngressNodes:         []Backend{{VMID: 301, IP: net.ParseIP("192.168.1.211")}},
+			IngressHTTPPort:      30180,
+			IngressTLSPort:       30543,
+			InternalIngressPort:  port,
+			InternalAllowedCIDRs: cidrs,
+		}
+	}
+
+	for _, cidr := range []string{
+		"10.0.0.0/8", "10.1.2.3/32", "172.16.0.0/12", "172.31.255.0/24",
+		"192.168.0.0/16", "192.168.1.0/24", "100.64.0.0/10", "100.127.255.255/32",
+	} {
+		if _, err := config(30643, cidr).Generate(); err != nil {
+			t.Errorf("private range %s refused: %v", cidr, err)
+		}
+	}
+	for _, cidrs := range [][]string{
+		{"0.0.0.0/0"}, {"::/0"}, {"0.0.0.0/1", "128.0.0.0/1"}, {"203.0.113.0/24"}, {"8.8.8.8/32"},
+		{"10.0.0.0/7"}, {"172.16.0.0/11"}, {"172.32.0.0/16"}, {"192.168.0.0/15"}, {"100.0.0.0/8"},
+		{"100.128.0.0/16"}, {"fd00::/8"}, {"::ffff:192.168.1.0/120"}, {"192.168.1.0/24", "0.0.0.0/0"},
+	} {
+		if _, err := config(30643, cidrs...).Generate(); err == nil {
+			t.Errorf("%v: expected an error", cidrs)
+		}
+	}
+
+	for _, port := range []int{30000, 32767} {
+		if _, err := config(port, "192.168.1.0/24").Generate(); err != nil {
+			t.Errorf("port %d refused: %v", port, err)
+		}
+	}
+	for _, port := range []int{-1, 443, 8443, 29999, 32768, 30180, 30543} {
+		if _, err := config(port, "192.168.1.0/24").Generate(); err == nil {
+			t.Errorf("port %d: expected an error", port)
+		}
+	}
+}

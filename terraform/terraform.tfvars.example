@@ -28,6 +28,11 @@ admin_allowed_cidrs = []
 ingress_http_nodeport = 30180
 ingress_tls_nodeport  = 30543
 
+# A LAN-only port for the internal gateway: HAProxy :8443 forwards to this
+# NodePort for the listed sources and refuses everyone else. Off while unset.
+# internal_ingress_nodeport      = 30643
+# internal_ingress_allowed_cidrs = ["192.168.1.0/24", "100.64.0.0/10"]
+
 proxmox_node_ips = {
   "pve1" = "192.168.1.100"
 }
