@@ -169,10 +169,10 @@ aws_access_key_id = <access_key_id>
 aws_secret_access_key = <secret_access_key>
 ```
 
-The env vars win over the profile when both are present. The file also holds the
-MinIO root credentials (break-glass; day-to-day access uses the scoped
-`terraform-state-rw` key). Never write these values into `*.tf`, `*.tfvars`, or
-shell history — and never `source`/`eval` a decrypted secrets file.
+The env vars win over the profile when both are present. The file holds only the
+scoped `terraform-state-rw` key. The MinIO root login (break-glass) is not in this
+repository; it is set in the `minio` app's settings on TrueNAS. Never write these
+values into `*.tf`, `*.tfvars`, or shell history — and never `source`/`eval` a decrypted secrets file.
 
 **One-time migration for existing machines:** a working directory whose
 `.terraform/` was initialized against the old local backend must be
