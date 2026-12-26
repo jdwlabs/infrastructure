@@ -211,20 +211,59 @@ func TestRunUpgrade_RefusesUnverifiableImages(t *testing.T) {
 }
 
 func TestRunUpgrade_UpgradesOtherSchematicAtSameVersion(t *testing.T) {
-	for name, current := range map[string]string{"other schematic": otherSchematic, "no schematic": ""} {
-		t.Run(name, func(t *testing.T) {
-			deps := &mockUpgradeDeps{
-				nodeVersions:   map[string]string{"192.168.1.41": "v1.13.4"},
-				nodeSchematics: map[string]string{"192.168.1.41": current},
-				oldPolls:       3,
-			}
-			err := autoApproveApp(t).runUpgradeWithState(context.Background(), singleWorkerState(), nil, testTargetImage, deps)
-			require.NoError(t, err)
-			assert.Equal(t, 1, deps.upgradeCount)
-			assert.GreaterOrEqual(t, deps.versionPolls["192.168.1.41"], 5,
-				"the version already matches, so only the schematic proves the reboot")
-		})
+	deps := &mockUpgradeDeps{
+		nodeVersions:   map[string]string{"192.168.1.41": "v1.13.4"},
+		nodeSchematics: map[string]string{"192.168.1.41": otherSchematic},
+		oldPolls:       3,
 	}
+	err := autoApproveApp(t).runUpgradeWithState(context.Background(), singleWorkerState(), nil, testTargetImage, deps)
+	require.NoError(t, err)
+	assert.Equal(t, 1, deps.upgradeCount)
+	assert.GreaterOrEqual(t, deps.versionPolls["192.168.1.41"], 5,
+		"the version already matches, so only the schematic proves the reboot")
+}
+
+func TestRunUpgrade_NoSchematicAtTargetReleaseStopsUntouched(t *testing.T) {
+	deps := &mockUpgradeDeps{
+		nodeVersions:   map[string]string{"192.168.1.41": "v1.13.4"},
+		nodeSchematics: map[string]string{"192.168.1.41": ""},
+	}
+	err := autoApproveApp(t).runUpgradeWithState(context.Background(), singleWorkerState(), nil, testTargetImage, deps)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "talosctl get extensions")
+	assert.Zero(t, deps.upgradeCount)
+	assert.Zero(t, deps.cordonCount)
+}
+
+// TestRunUpgrade_LateSchematicStopsUntouched covers an extensions list that is
+// not populated yet: upgrading on that reading would let the wait pass as soon
+// as the schematic appeared, before any reboot.
+func TestRunUpgrade_LateSchematicStopsUntouched(t *testing.T) {
+	deps := &mockUpgradeDeps{
+		nodeVersions: map[string]string{"192.168.1.41": "v1.13.4"},
+		// the run reads once for the plan and once before acting
+		emptySchematicReads: 2,
+		stuck:               true,
+	}
+	err := autoApproveApp(t).runUpgradeWithState(context.Background(), singleWorkerState(), nil, testTargetImage, deps)
+	assert.Zero(t, deps.upgradeCount, "no upgrade may be requested")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "talosctl get extensions")
+	assert.Zero(t, deps.cordonCount)
+	assert.Zero(t, deps.uncordonCount)
+}
+
+// TestRunUpgrade_KeepsPollingOnEmptySchematic verifies an empty reading after
+// the reboot is waited out.
+func TestRunUpgrade_KeepsPollingOnEmptySchematic(t *testing.T) {
+	deps := &mockUpgradeDeps{
+		nodeVersions:        map[string]string{"192.168.1.41": "v1.12.3"},
+		blankSchematicPolls: 3,
+	}
+	err := autoApproveApp(t).runUpgradeWithState(context.Background(), singleWorkerState(), nil, testTargetImage, deps)
+	require.NoError(t, err)
+	assert.Equal(t, 1, deps.upgradeCount)
+	assert.GreaterOrEqual(t, deps.versionPolls["192.168.1.41"], 5)
 }
 
 // TestRunUpgrade_AbortsWhenSchematicNeverArrives covers a node that comes back
@@ -293,17 +332,19 @@ func TestPrintUpgradePlan_UsesSchematic(t *testing.T) {
 	a := &App{Cfg: types.TestConfig(), Logger: zap.New(core)}
 	a.Cfg.PlanMode = true
 	deps := &mockUpgradeDeps{
-		nodeVersions:   map[string]string{"192.168.1.21": "v1.13.4", "192.168.1.22": "v1.13.4"},
-		nodeSchematics: map[string]string{"192.168.1.22": otherSchematic},
+		nodeVersions:   map[string]string{"192.168.1.21": "v1.13.4", "192.168.1.22": "v1.13.4", "192.168.1.23": "v1.13.4"},
+		nodeSchematics: map[string]string{"192.168.1.22": otherSchematic, "192.168.1.23": ""},
 	}
 
-	require.NoError(t, a.runUpgradeWithState(context.Background(), twoCPState(), nil, testTargetImage, deps))
+	state := twoCPState()
+	state.ControlPlanes = append(state.ControlPlanes, types.NodeState{VMID: 203, IP: net.ParseIP("192.168.1.23")})
+	require.NoError(t, a.runUpgradeWithState(context.Background(), state, nil, testTargetImage, deps))
 
 	var actions []any
 	for _, entry := range logs.FilterMessage("node").All() {
 		actions = append(actions, entry.ContextMap()["action"])
 	}
-	assert.Equal(t, []any{"skip (already at target)", "upgrade"}, actions)
+	assert.Equal(t, []any{"skip (already at target)", "upgrade", "none (no schematic at the target release; a run stops here)"}, actions)
 	assert.Zero(t, deps.upgradeCount)
 }
 
@@ -628,9 +669,12 @@ type mockUpgradeDeps struct {
 	versionPolls map[string]int
 	upgraded     map[string]int
 
-	nodeSchematics map[string]string
-	versionErr     error
-	schematicErr   error
+	nodeSchematics      map[string]string
+	emptySchematicReads int
+	schematicReads      int
+	blankSchematicPolls int
+	versionErr          error
+	schematicErr        error
 
 	nodeNameErr error
 	etcdErr     error
@@ -671,6 +715,14 @@ func (m *mockUpgradeDeps) rebooted(key string) bool {
 func (m *mockUpgradeDeps) NodeSchematic(_ context.Context, ip net.IP) (string, error) {
 	if m.schematicErr != nil {
 		return "", m.schematicErr
+	}
+	m.schematicReads++
+	if m.schematicReads <= m.emptySchematicReads {
+		return "", nil
+	}
+	key := ip.String()
+	if start, ok := m.upgraded[key]; ok && m.versionPolls[key]-start <= m.blankSchematicPolls {
+		return "", nil
 	}
 	if current, ok := m.nodeSchematics[ip.String()]; ok && !m.rebooted(ip.String()) {
 		return current, nil
