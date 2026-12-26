@@ -398,7 +398,8 @@ After it, stop before the next step or worker and ask.
      short one can kill Postgres mid-shutdown), then drain again.
    - If a multi-instance primary is still on N while its replicas move or the
      switchover runs, wait until all instances are ready and drain again. Never
-     delete it. If an instance stays `Pending`, [give up](#giving-up).
+     delete it. If an instance stays `Pending`, or is not ready after 30 minutes,
+     [give up](#giving-up).
    - 300s can be too short for a healthy drain: some pods have 10 to 30 minutes
      to shut down. If it times out with pods still `Terminating`, wait and run it
      again. For anything else, [give up](#giving-up).
