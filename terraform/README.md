@@ -176,8 +176,7 @@ repository, and they share one state with the Talos nodes. Terraform refuses any
 plan that would destroy one, and the whole plan fails, so nothing else in it is
 applied either. That covers:
 
-- `terraform destroy`, `talops infra destroy` and `talops down`, with or
-  without `--force`
+- `terraform destroy` and `talops infra destroy`, with or without `--force`
 - `-replace`, and a tainted VM (after a failed create, check the machine, then
   `terraform untaint <address>`)
 - a change that forces replacement: `vm_id`, `node_name` (unless it follows a
@@ -191,16 +190,15 @@ Snippets and images are not protected, because a template edit or an image roll
 replaces them on purpose. Nor does this survive deleting the resource block or
 its `.tf` file, and it stops nothing done in Proxmox itself.
 
-**`talops down` drains every node before Terraform refuses it.** Do not run it
-against this state: it leaves every node cordoned, and the drain deletes data in
-`emptyDir` volumes for good. If it has run, `kubectl uncordon` each node.
+**`talops down` works on this state, and the Talos nodes are not protected.** It
+targets only the control plane and worker VMs, so the guards above do not stop
+it. Destroying those VMs deletes etcd and the Longhorn volumes on the workers'
+disks. `talops down --dry-run` stops after the plan.
 
-`talops up` also acts first: it drains and resets nodes that left the tfvars
-before it plans. Run `terraform plan` yourself beforehand, and do not start it
-if the plan is refused.
-
-The Talos nodes are not protected. Destroying them deletes etcd and the
-Longhorn volumes on the workers' disks.
+`talops down` and `talops up` both plan before they touch a node. If Terraform
+refuses the plan, or you decline it, no node is drained or reset. A talops built
+before this ordering drains first: rebuild it before running either command. If
+an old one has left nodes cordoned, `kubectl uncordon` each.
 
 When a refused plan blocks urgent work on another resource, plan and apply that
 one with `-target`.

@@ -68,7 +68,50 @@ func hasTerraformFiles(dir string) bool {
 	return false
 }
 
+// forceDestroyTimeout bounds each Terraform stretch of a forced destroy.
+const forceDestroyTimeout = 120 * time.Second
+
+// talosNodeTargets are the resources that make up the Talos cluster. The state
+// also holds machines that outlive a cluster, so tearing one down names these.
+var talosNodeTargets = []string{
+	"proxmox_virtual_environment_vm.controlplane",
+	"proxmox_virtual_environment_vm.worker",
+}
+
+// inTargets reports whether a resource address is one of the targets or an
+// instance of one. No targets means every address.
+func inTargets(address string, targets []string) bool {
+	if len(targets) == 0 {
+		return true
+	}
+	for _, target := range targets {
+		if address == target || strings.HasPrefix(address, target+"[") {
+			return true
+		}
+	}
+	return false
+}
+
+func filterTargets(addresses, targets []string) []string {
+	var matched []string
+	for _, address := range addresses {
+		if inTargets(address, targets) {
+			matched = append(matched, address)
+		}
+	}
+	return matched
+}
+
 func (app *App) RunInfraDeploy(ctx context.Context, tfDir string, skipPlan bool) error {
+	_, err := app.deployInfra(ctx, tfDir, skipPlan, nil)
+	return err
+}
+
+// deployInfra plans and applies the infrastructure. beforeApply, when set, runs
+// only once Terraform has accepted a plan with changes and the operator has
+// confirmed it, so a refused plan never reaches the live nodes. It returns false
+// with no error only when the operator declined the plan.
+func (app *App) deployInfra(ctx context.Context, tfDir string, skipPlan bool, beforeApply func(context.Context)) (bool, error) {
 	box := logging.NewBox(app.Session.Console, app.Cfg.NoColor)
 	box.Header("INFRASTRUCTURE DEPLOY")
 	box.Row("Directory", tfDir)
@@ -77,13 +120,13 @@ func (app *App) RunInfraDeploy(ctx context.Context, tfDir string, skipPlan bool)
 
 	// Preflight: terraform in PATH
 	if _, err := terraform.LookPath(); err != nil {
-		return fmt.Errorf("terraform not found in PATH: %w", err)
+		return false, fmt.Errorf("terraform not found in PATH: %w", err)
 	}
 
 	// Preflight: terraform.tfvars exists (already resolved to absolute by ResolveAllPaths)
 	tfvarsPath := app.Cfg.TerraformTFVars
 	if _, err := os.Stat(tfvarsPath); err != nil {
-		return fmt.Errorf("tfvars file not found: %s", tfvarsPath)
+		return false, fmt.Errorf("tfvars file not found: %s", tfvarsPath)
 	}
 
 	runner := terraform.NewRunner(tfDir, app.Logger)
@@ -96,7 +139,7 @@ func (app *App) RunInfraDeploy(ctx context.Context, tfDir string, skipPlan bool)
 	terraformDir := filepath.Join(tfDir, ".terraform")
 	if _, err := os.Stat(terraformDir); os.IsNotExist(err) {
 		if err := runner.Init(ctx); err != nil {
-			return err
+			return false, err
 		}
 	} else {
 		app.Logger.Debug("terraform already initialized")
@@ -114,7 +157,7 @@ func (app *App) RunInfraDeploy(ctx context.Context, tfDir string, skipPlan bool)
 		app.Logger.Warn("terraform fmt failed", zap.Error(err))
 	}
 	if err := runner.Validate(ctx); err != nil {
-		return fmt.Errorf("validation failed: %w", err)
+		return false, fmt.Errorf("validation failed: %w", err)
 	}
 
 	// ISO check (non-fatal)
@@ -128,12 +171,12 @@ func (app *App) RunInfraDeploy(ctx context.Context, tfDir string, skipPlan bool)
 	varFileArg := fmt.Sprintf("-var-file=%s", tfvarsPath)
 	hasChanges, err := runner.Plan(ctx, planFile, varFileArg)
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	if !hasChanges {
 		app.Logger.Info("no changes needed - infrastructure is up to date")
-		return nil
+		return true, nil
 	}
 
 	// Show plan summary
@@ -149,23 +192,26 @@ func (app *App) RunInfraDeploy(ctx context.Context, tfDir string, skipPlan bool)
 	// Dry run exit
 	if app.Cfg.DryRun {
 		app.Logger.Info("dry run complete", zap.String("plan_file", planFile))
-		return nil
+		return true, nil
 	}
 
 	// Confirm
 	if !app.Cfg.AutoApprove {
 		if !app.PromptConfirm("Proceed with deployment? [y/N]: ") {
-			_ = os.Remove(planFile)
-			return nil
+			return false, nil
 		}
 	} else {
 		app.Logger.Info("auto-approving deployment")
 	}
 
+	if beforeApply != nil {
+		beforeApply(ctx)
+	}
+
 	// Apply with retry
 	app.Logger.Info("applying changes")
 	if err := runner.ApplyWithRetry(ctx, planFile, 3, 5*time.Second); err != nil {
-		return err
+		return false, err
 	}
 
 	// Save deploy state
@@ -180,10 +226,32 @@ func (app *App) RunInfraDeploy(ctx context.Context, tfDir string, skipPlan bool)
 	}
 
 	app.Logger.Info("deployment complete")
-	return nil
+	return true, nil
 }
 
 func (app *App) RunInfraDestroy(ctx context.Context, tfDir string, force, graceful bool) error {
+	_, err := app.destroyInfra(ctx, tfDir, destroyOptions{force: force, graceful: graceful})
+	return err
+}
+
+type destroyOptions struct {
+	force    bool
+	graceful bool
+	// targets limits the destroy to these resource addresses, every instance
+	// included. Empty destroys everything in the state.
+	targets []string
+	// strict makes an unreadable state or a refused plan an error even with
+	// force, for callers that act on live nodes or on the result.
+	strict bool
+	// beforeDestroy runs once the plan is accepted and confirmed, before any VM
+	// is stopped.
+	beforeDestroy func(context.Context)
+}
+
+// destroyInfra plans and carries out a destroy. It returns true when nothing it
+// was asked to destroy is left, and false when it stopped without destroying.
+func (app *App) destroyInfra(ctx context.Context, tfDir string, opts destroyOptions) (bool, error) {
+	force := opts.force
 	box := logging.NewBox(app.Session.Console, app.Cfg.NoColor)
 	if force {
 		box.Header("INFRASTRUCTURE DESTROY [FORCE]")
@@ -194,9 +262,10 @@ func (app *App) RunInfraDestroy(ctx context.Context, tfDir string, force, gracef
 	box.Row("Directory", tfDir)
 	box.Footer()
 
+	callerCtx := ctx
 	if force {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, 120*time.Second)
+		ctx, cancel = context.WithTimeout(callerCtx, forceDestroyTimeout)
 		defer cancel()
 		app.Logger.Warn("force mode: 120s timeout active")
 	}
@@ -209,23 +278,24 @@ func (app *App) RunInfraDestroy(ctx context.Context, tfDir string, force, gracef
 	// Init
 	app.Logger.Info("initializing terraform")
 	if err := runner.Init(ctx); err != nil {
-		return err
+		return false, err
 	}
 
 	// Check state via the backend (a local terraform.tfstate only exists with
 	// the legacy local backend; state list works for local and remote alike)
 	resources, err := runner.StateList(ctx)
 	if err != nil {
-		if force {
-			app.Logger.Warn("could not list state resources", zap.Error(err))
-		} else {
-			return fmt.Errorf("state list: %w", err)
+		if !force || opts.strict {
+			return false, fmt.Errorf("state list: %w", err)
 		}
+		app.Logger.Warn("could not list state resources", zap.Error(err))
+		return false, nil
 	}
 
+	resources = filterTargets(resources, opts.targets)
 	if len(resources) == 0 {
-		app.Logger.Info("no resources in state")
-		return nil
+		app.Logger.Info("no resources to destroy in state")
+		return true, nil
 	}
 
 	// Show resources
@@ -261,13 +331,16 @@ func (app *App) RunInfraDestroy(ctx context.Context, tfDir string, force, gracef
 	defer func() { _ = os.Remove(planFile) }()
 
 	var tfOpts []string
+	for _, target := range opts.targets {
+		tfOpts = append(tfOpts, "-target="+target)
+	}
 	if force {
 		tfOpts = append(tfOpts, "-refresh=false")
 	}
 
 	if err := runner.DestroyPlan(ctx, planFile, tfOpts...); err != nil {
-		if !force {
-			return err
+		if !force || opts.strict {
+			return false, err
 		}
 		app.Logger.Warn("destroy plan failed", zap.Error(err))
 	}
@@ -280,6 +353,11 @@ func (app *App) RunInfraDestroy(ctx context.Context, tfDir string, force, gracef
 		}
 	}
 
+	if app.Cfg.DryRun {
+		app.Logger.Info("dry run complete, nothing destroyed")
+		return false, nil
+	}
+
 	// Confirmation
 	if !app.Cfg.AutoApprove && !force {
 		_, _ = fmt.Fprintln(app.Session.Console, "\nFINAL WARNING - THIS CANNOT BE UNDONE")
@@ -289,7 +367,7 @@ func (app *App) RunInfraDestroy(ctx context.Context, tfDir string, force, gracef
 		_, _ = fmt.Fprintln(app.Session.ConsoleFile, confirmation)
 		if confirmation != "DESTROY" {
 			app.Logger.Info("cancelled by user")
-			return nil
+			return false, nil
 		}
 	} else if force {
 		app.Logger.Warn("force mode: skipping confirmation")
@@ -297,9 +375,20 @@ func (app *App) RunInfraDestroy(ctx context.Context, tfDir string, force, gracef
 		app.Logger.Info("auto-approving destruction")
 	}
 
+	if opts.beforeDestroy != nil {
+		opts.beforeDestroy(callerCtx)
+		if force {
+			// The hook can outlast the first timeout, and expiring here would
+			// leave its work done and nothing destroyed.
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(callerCtx, forceDestroyTimeout)
+			defer cancel()
+		}
+	}
+
 	// Graceful VM shutdown
-	if graceful && !force {
-		app.shutdownVMs(ctx, tfDir, runner, resources)
+	if opts.graceful && !force {
+		app.shutdownVMs(ctx, runner, opts.targets)
 	}
 
 	// Apply destroy
@@ -313,30 +402,41 @@ func (app *App) RunInfraDestroy(ctx context.Context, tfDir string, force, gracef
 			if force {
 				app.Logger.Warn("plan apply failed, trying direct destroy", zap.Error(err))
 				if err := runner.Destroy(ctx, tfOpts...); err != nil {
-					return fmt.Errorf("terraform destroy failed: %w", err)
+					return false, fmt.Errorf("terraform destroy failed: %w", err)
 				}
 			} else {
-				return err
+				return false, err
 			}
 		}
 	} else if force {
 		if err := runner.Destroy(ctx, tfOpts...); err != nil {
-			return fmt.Errorf("terraform destroy failed: %w", err)
+			return false, fmt.Errorf("terraform destroy failed: %w", err)
 		}
 	}
 
+	remaining, err := runner.StateList(ctx)
+	if err != nil {
+		app.Logger.Warn("could not confirm what is left in state", zap.Error(err))
+		return true, nil
+	}
+
 	// Remove state if empty
-	if resources, err := runner.StateList(ctx); err == nil && len(resources) == 0 {
+	if len(remaining) == 0 {
 		_ = os.Remove(filepath.Join(tfDir, "terraform.tfstate"))
 		stateDir := filepath.Join(tfDir, ".tf-deploy-state")
 		_ = os.Remove(filepath.Join(stateDir, "deploy-state.json"))
 		app.Logger.Info("all resources destroyed")
-	} else if err == nil {
-		app.Logger.Warn("some resources may remain", zap.Int("count", len(resources)))
+	}
+	if left := filterTargets(remaining, opts.targets); len(left) > 0 {
+		if opts.strict {
+			return false, fmt.Errorf("%d resource(s) still in state after the destroy", len(left))
+		}
+		app.Logger.Warn("some resources may remain", zap.Int("count", len(left)))
+		return false, nil
 	}
 
 	app.Logger.Info("destruction complete")
-	return nil
+	return true, nil
 }
 
 func (app *App) RunInfraPlan(ctx context.Context, tfDir string) error {
@@ -485,7 +585,41 @@ func (app *App) RunInfraCleanup(tfDir string, all bool) error {
 	return nil
 }
 
-func (app *App) shutdownVMs(ctx context.Context, _ string, runner *terraform.Runner, resources []string) {
+// stateVM is a Proxmox VM as recorded in the Terraform state.
+type stateVM struct {
+	id   int
+	node string
+}
+
+// vmsToStop lists the VMs in state that a destroy of targets is about to remove.
+// The shared state holds VMs a targeted destroy keeps, and stopping one of those
+// is an outage the plan never mentioned.
+func vmsToStop(stateOutput *terraform.StateOutput, targets []string) []stateVM {
+	if stateOutput.Values == nil || stateOutput.Values.RootModule == nil {
+		return nil
+	}
+
+	var vms []stateVM
+	for _, r := range stateOutput.Values.RootModule.Resources {
+		if r.Type != "proxmox_virtual_environment_vm" || !inTargets(r.Address, targets) {
+			continue
+		}
+
+		vmID, ok := r.Values["vm_id"].(float64)
+		if !ok || vmID == 0 {
+			continue
+		}
+
+		nodeName, _ := r.Values["node_name"].(string)
+		if nodeName == "" {
+			nodeName = "pve1"
+		}
+		vms = append(vms, stateVM{id: int(vmID), node: nodeName})
+	}
+	return vms
+}
+
+func (app *App) shutdownVMs(ctx context.Context, runner *terraform.Runner, targets []string) {
 	cfg := app.Cfg
 	stateMgr := state.NewManager(cfg, app.Logger)
 	if err := stateMgr.ResolveTFVarsPath(); err != nil {
@@ -502,20 +636,19 @@ func (app *App) shutdownVMs(ctx context.Context, _ string, runner *terraform.Run
 		return
 	}
 
-	// Find VM resources and extract VMIDs from state
-	var vmResources []string
-	for _, r := range resources {
-		if strings.Contains(r, "proxmox_virtual_environment_vm") {
-			vmResources = append(vmResources, r)
-		}
+	stateOutput, err := runner.ShowStateJSON(ctx)
+	if err != nil {
+		app.Logger.Warn("could not read state for VM shutdown", zap.Error(err))
+		return
 	}
 
-	if len(vmResources) == 0 {
+	vms := vmsToStop(stateOutput, targets)
+	if len(vms) == 0 {
 		app.Logger.Debug("no VM resources found in state, skipping graceful shutdown")
 		return
 	}
 
-	app.Logger.Info("stopping VMs gracefully", zap.Int("count", len(vmResources)))
+	app.Logger.Info("stopping VMs gracefully", zap.Int("count", len(vms)))
 
 	// Always use insecure SSH for `qm stop` - matching bash behavior
 	scanner := discovery.NewScanner(cfg.ProxmoxSSHUser, cfg.ProxmoxNodeIPs, true)
@@ -528,34 +661,8 @@ func (app *App) shutdownVMs(ctx context.Context, _ string, runner *terraform.Run
 		}
 	}
 
-	// Get state details for each VM to find VMID
-	stateOutput, err := runner.ShowStateJSON(ctx)
-	if err != nil {
-		app.Logger.Warn("could not read state for VM shutdown", zap.Error(err))
-		return
-	}
-
-	if stateOutput.Values == nil || stateOutput.Values.RootModule == nil {
-		return
-	}
-
-	for _, r := range stateOutput.Values.RootModule.Resources {
-		if r.Type != "proxmox_virtual_environment_vm" {
-			continue
-		}
-
-		vmIDFloat, ok := r.Values["vm_id"].(float64)
-		if !ok || vmIDFloat == 0 {
-			continue
-		}
-		vmID := int(vmIDFloat)
-
-		nodeName, _ := r.Values["node_name"].(string)
-		if nodeName == "" {
-			nodeName = "pve1"
-		}
-
-		nodeIP, ok := cfg.ProxmoxNodeIPs[nodeName]
+	for _, vm := range vms {
+		nodeIP, ok := cfg.ProxmoxNodeIPs[vm.node]
 		if !ok {
 			nodeIP = net.ParseIP(cfg.ProxmoxSSHHost)
 		}
@@ -563,9 +670,9 @@ func (app *App) shutdownVMs(ctx context.Context, _ string, runner *terraform.Run
 			continue
 		}
 
-		app.Logger.Info("stopping VM", zap.Int("vmid", vmID), zap.String("node", nodeName))
-		if err := scanner.StopVM(ctx, vmID, nodeIP); err != nil {
-			app.Logger.Warn("failed to stop VM", zap.Int("vmid", vmID), zap.Error(err))
+		app.Logger.Info("stopping VM", zap.Int("vmid", vm.id), zap.String("node", vm.node))
+		if err := scanner.StopVM(ctx, vm.id, nodeIP); err != nil {
+			app.Logger.Warn("failed to stop VM", zap.Int("vmid", vm.id), zap.Error(err))
 		}
 	}
 

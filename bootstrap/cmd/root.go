@@ -466,7 +466,12 @@ func downCmd(a *app.App) *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "down",
-		Short: "Drain nodes, shut down VMs, and destroy infrastructure",
+		Short: "Destroy the Talos nodes, leaving other machines alone",
+		Long: `Destroy every Talos control plane and worker VM, including etcd and the data on
+their disks. Other machines in the same Terraform state are left alone.
+
+Terraform plans the destroy first. Nodes are drained and VMs stopped only once
+that plan is accepted and confirmed. Use --dry-run to stop after the plan.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer cancel()
@@ -475,7 +480,7 @@ func downCmd(a *app.App) *cobra.Command {
 	}
 
 	cmd.Flags().BoolVar(&skipDrain, "skip-drain", false, "Skip kubectl drain before destroying")
-	cmd.Flags().BoolVar(&force, "force", false, "Force destroy (bypass safety checks)")
+	cmd.Flags().BoolVar(&force, "force", false, "Skip the final confirmation and graceful VM stop (a refused plan still stops)")
 
 	return cmd
 }

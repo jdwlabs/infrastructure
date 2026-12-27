@@ -15,32 +15,41 @@ import (
 
 func (app *App) RunUp(ctx context.Context, skipInfra bool) error {
 	if !skipInfra {
-		// Gracefully remove nodes from the cluster BEFORE terraform destroys the VMs.
-		// This ensures nodes are drained, removed from etcd, and deleted from K8s
-		// while they're still reachable.
-		if err := app.RunPreInfraRemovals(ctx); err != nil {
-			app.Logger.Warn("pre-infra removal failed; continuing with infrastructure deploy",
-				zap.String("hint", "nodes may not have been gracefully drained"),
-				zap.Error(err))
-		}
-
 		tfDir, err := app.ResolveTerraformDir()
 		if err != nil {
 			return err
 		}
-		if err := app.RunInfraDeploy(ctx, tfDir, false); err != nil {
+		proceed, err := app.deployInfra(ctx, tfDir, false, app.removeDepartingNodes)
+		if err != nil {
 			return fmt.Errorf("up: infrastructure deploy failed: %w", err)
+		}
+		if !proceed {
+			// Going on would reset nodes whose VMs the operator just chose to keep.
+			app.Logger.Info("up: infrastructure plan declined, stopping")
+			return nil
 		}
 	}
 
 	// Full reconcile handles additions, bootstrap, config updates.
-	// Removals will be no-ops since RunPreInfraRemovals already cleaned them from state.
+	// Removals are no-ops for nodes RunPreInfraRemovals already cleaned from state.
 	if err := app.RunReconcile(ctx); err != nil {
 		app.Logger.Error("up: bootstrap failed; infrastructure is up",
 			zap.String("hint", "run 'talops reconcile' to retry"))
 		return fmt.Errorf("up: cluster bootstrap failed: %w", err)
 	}
 	return nil
+}
+
+// removeDepartingNodes takes nodes that left the desired state out of the cluster
+// while they are still reachable, just before terraform destroys their VMs. It
+// must follow an accepted plan: a node reset for a plan that is then refused
+// keeps running with no configuration.
+func (app *App) removeDepartingNodes(ctx context.Context) {
+	if err := app.RunPreInfraRemovals(ctx); err != nil {
+		app.Logger.Warn("pre-infra removal failed; continuing with infrastructure deploy",
+			zap.String("hint", "nodes may not have been gracefully drained"),
+			zap.Error(err))
+	}
 }
 
 // RunPreInfraRemovals detects nodes pending removal (present in deployed state but absent
@@ -317,6 +326,10 @@ func (app *App) RunPruneNodes(ctx context.Context) error {
 	return err
 }
 
+// RunDown destroys the Talos nodes and leaves every other machine in the shared
+// Terraform state alone. Nodes are drained only once terraform has accepted the
+// destroy plan and the operator has confirmed it; force does not override a
+// refused plan.
 func (app *App) RunDown(ctx context.Context, skipDrain, force bool) error {
 	if !app.Cfg.AutoApprove {
 		_, _ = fmt.Fprint(app.Session.Console, "This will DESTROY the cluster. Type \"yes\": ")
@@ -329,18 +342,31 @@ func (app *App) RunDown(ctx context.Context, skipDrain, force bool) error {
 		}
 	}
 
-	if !skipDrain {
-		if err := app.drainAllNodes(ctx); err != nil {
-			app.Logger.Warn("drain failed; continuing with destroy", zap.Error(err))
-		}
-	}
-
 	tfDir, err := app.ResolveTerraformDir()
 	if err != nil {
 		return err
 	}
-	if err := app.RunInfraDestroy(ctx, tfDir, force, true); err != nil {
+
+	opts := destroyOptions{
+		force:    force,
+		graceful: true,
+		targets:  talosNodeTargets,
+		strict:   true,
+	}
+	if !skipDrain {
+		opts.beforeDestroy = func(ctx context.Context) {
+			if err := app.drainAllNodes(ctx); err != nil {
+				app.Logger.Warn("drain failed; continuing with destroy", zap.Error(err))
+			}
+		}
+	}
+
+	destroyed, err := app.destroyInfra(ctx, tfDir, opts)
+	if err != nil {
 		return fmt.Errorf("down: destroy failed: %w", err)
+	}
+	if !destroyed {
+		return nil
 	}
 
 	// Reset bootstrap state so the next `talops up` starts fresh.
