@@ -2,8 +2,9 @@
 
 Status: NOT YET EXECUTED. Owner-run on the NAS and the cluster; no agent applies
 any of it. Part of the backup and storage platform (epic `JDWLABS-841`).
-Builds on `scenarios/truenas-tenant-backup-datasets.md` (PR #232), which must be
-applied first: this runbook writes into `storage/tenants/platform/s3`.
+Builds on `scenarios/truenas-tenant-backup-datasets.md` (PR #232), also not yet
+executed. Its sections 0 and 2 are the first step of this runbook, which writes
+into `storage/tenants/platform/s3`.
 
 The owner decided to run a bake-off between two S3 servers, both on the NAS
 itself and outside Kubernetes, test them first with the LiteLLM database
@@ -14,14 +15,51 @@ backups, and keep the winner:
 - **Garage** (fallback): content-addressed blocks plus a metadata database, with
   its own per-bucket quotas.
 
-Part 1 (sections 0 to 5) installs both. Part 2 (sections 6 to 7) is the bake-off
-procedure with pass and fail criteria. What each result means for production is
-in section 8. Every step has a **Check** and an **Undo**.
+Sections 0 to 4 install both. Section 5 connects a database, and sections 6 to 7
+are the tests with pass and fail criteria. What each result means for production
+is in section 8. Every step has a **Check** and an **Undo**. Follow the order in
+the next section, not the section numbers.
 
 **NAS:** `192.168.1.205`, TrueNAS SCALE 25.10.x, pool `storage`. Stay on 25.10.x
 (platform ADR-0024).
 **Shell:** `ssh -t -i ~/.ssh/id_ed25519_pve truenas_admin@192.168.1.205`; `sudo`
 needs the tty.
+
+## Order, and what each part needs
+
+Most of the tests need a database that already archives to the server, and that
+needs credentials and a platform change of its own. So the work is four parts,
+each with its own go-ahead from the owner. A yes to one part does not cover the
+next.
+
+| Part | What to run, in this order | Needs first |
+|---|---|---|
+| A. Storage | `truenas-tenant-backup-datasets.md` sections 0 and 2, including key custody (2.4). Its sections 1, 3, 4 and 5 can wait | A healthy pool |
+| B. Servers | Here: 0, 1, 2, then the firewall (3.5), then 3.1 to 3.4, 4, then tests C1 to C5 and B2 | Part A |
+| **Stop** | Everything in part B runs from the probe pod and touches no database | |
+| C. Backup tests | 5, then tests A, B1, B3, C6 and D | Part B; the database's key in Vault (5.1); the platform change that stages the `ObjectStore`, merged, with 30 days kept for prd; the monitoring gaps below closed; `backups.enabled: true` for LiteLLM |
+| D. NAS outages | Test E | Part C passed; a maintenance window; the game servers stopped as Test E describes |
+
+**Monitoring gaps to close before part C.** `platform-litellm-db-cluster` has no
+PodMonitor, so Prometheus has no archive metrics for it, and A2, C6 and E3
+cannot pass or fail: their alerts never fire. The staged restore test also
+leaves a retained volume behind after each run.
+
+**After every step in parts A and B that changes the NAS**, check that what
+already lives there still works. The NAS also serves the Terraform state backend
+and the volumes of the game servers:
+
+```bash
+zpool status -x storage                                   # NAS: healthy
+sudo ss -ltn | grep -E ':(3260|2049|9000)\b'              # NAS: iSCSI, NFS and MinIO still listening
+curl -s -o /dev/null -w '%{http_code}\n' --cacert terraform/minio-ca.crt https://192.168.1.205:9000/minio/health/live   # workstation, repo root: 200
+kubectl --context admin@core -n jdwillmsen-prd get pods   # the *-minecraft-bedrock-0 pods Ready, restart counts unchanged
+```
+
+Never edit, stop or update the `minio` app for this: its image can no longer be
+pulled (`scenarios/minio-tls-state-backend.md`, step 5).
+
+---
 
 ## Versions this was written against
 
@@ -57,8 +95,8 @@ zfs list -o name,used,avail,quota,encryption,keystatus storage/tenants/platform 
 zfs get -o property,value xattr,acltype storage/tenants/platform/s3
 ```
 
-Stop if `storage/tenants/platform/s3` does not exist (the datasets runbook has
-not been run), the pool is unhealthy, or `keystatus` is not `available`.
+Stop if `storage/tenants/platform/s3` does not exist (part A has not been run:
+go back to it), the pool is unhealthy, or `keystatus` is not `available`.
 Versity stores object metadata in extended attributes, so `xattr` must be `sa`
 (the TrueNAS default) or `on`; if it is `off`, stop.
 
@@ -563,10 +601,16 @@ for c in garage-bakeoff-garage garage-bakeoff-tls; do sudo docker inspect -f '{{
 curl -s -o /dev/null -w '%{http_code}\n' --cacert /mnt/storage/tenants/platform/s3/bakeoff-tls/ca.crt https://192.168.1.205:3910/
 ```
 
-Expected: `RUNNING`, mounts sourced from the datasets, and an HTTP answer from
-Garage through Caddy (`403` or `400`; a TLS error or a refused connection is a
-failure). The image has no shell, so there is no container healthcheck; the
+Expected: `RUNNING`, five mounts (three for Garage, two for Caddy) sourced from
+the datasets, and an HTTP answer from Garage through Caddy (`403` or `400`; a TLS
+error or a refused connection is a failure). The image has no shell, so there is no container healthcheck; the
 admin API's `/health` (port 3903) is checked from the Garage side in 4.3.
+
+**Verify:** two of the five mounts, `garage.toml` and `Caddyfile`, are single
+files inside a dataset, not datasets. Section 1 says TrueNAS can drop a mount
+whose path is not a dataset. If either line is missing, stop and delete the app:
+mount only the dataset directories and point each server at its file there
+(`/garage -c /meta/garage.toml server`, `caddy run --config <path>`).
 
 **Undo:** **Apps** > `garage-bakeoff` > **Delete**.
 
@@ -592,7 +636,7 @@ going to a root-only file and never to the terminal:
 sudo sh -c 'umask 077
   C=$(docker ps -q --filter name=garage-bakeoff-garage)
   docker exec $C /garage key create platform-cnpg-litellm > /root/garage-key.txt
-  cut -d: -f1 /root/garage-key.txt'     # prints only the field labels: confirm "Key ID" and "Secret key" are there
+  cut -s -d: -f1 /root/garage-key.txt'  # -s skips lines without a colon, so this prints only the field labels: confirm "Key ID" and "Secret key" are there
 sudo sh -c 'umask 077
   awk "/Key ID/{printf \"%s\", \$NF}" /root/garage-key.txt > /root/ak.garage
   awk "/Secret key/{printf \"%s\", \$NF}" /root/garage-key.txt > /root/sk.garage
@@ -663,6 +707,9 @@ expects `exit=28`, and the probe pod gets an HTTP answer. **Undo:** 3.5.
 
 ## 5. Point the LiteLLM cluster at a server
 
+**Part C starts here and needs its own go-ahead.** Do not continue from section 4
+or from the part B tests without it.
+
 Both servers use the bucket name `cnpg-litellm`, so switching server is two
 changes and no rename: the Vault entry and the endpoint. Run the bake-off with
 one server at a time; the cluster archives to one server.
@@ -685,7 +732,7 @@ ExternalSecret refreshes hourly; force it with
 ### 5.2 Endpoint and switch
 
 In `jdwlabs/platform`, `tenants/platform/services/litellm-db/values.yaml`
-(needs the platform PR merged): set `backups.endpointURL` to
+(needs the platform PR merged, and the monitoring gaps in "Order" closed): set `backups.endpointURL` to
 `https://192.168.1.205:7070` (Versity) or `:3910` (Garage), and
 `backups.enabled: true`. That is a PR to the platform repo like any other; the
 bake-off does not change the cluster directly. Order for one run:
@@ -719,8 +766,9 @@ Run Tests A to E against each server in turn, LiteLLM first, with the
 section 7 with the date, the versions and the digests in use. A server that
 fails a **gate** (A, E) is out. B, C and D are scored.
 
-All tests assume Part 1 is done for that server and 5.2 is enabled for it. Load
-used for all of them: a marker table in the LiteLLM database, so restores can be
+C1 to C5 and B2 need only the server installed and the probe pod, and run in part
+B. Every other test needs 5.2 enabled for that server, and E needs part D's own
+go-ahead. Load used for the tests with 5.2 enabled: a marker table in the LiteLLM database, so restores can be
 checked against known rows.
 
 ```bash
@@ -771,7 +819,9 @@ sudo midclt call pool.dataset.update storage/tenants/platform/s3/bakeoff-versity
 ```
 
 Upload 3 GiB of random 64 MiB objects in a loop from the probe pod, into
-`s3://cnpg-litellm/quota-test/`, until the server refuses.
+`s3://cnpg-litellm/quota-test/`, until the server refuses. Make each object new
+random data: Garage stores identical blocks once, so uploading one file many
+times never fills the quota.
 
 | # | Check | Pass |
 |---|---|---|
@@ -866,9 +916,16 @@ The NAS has a history of unexplained reboots, so two outages: a clean shutdown
 and an unclean power-off. Both take down **the whole NAS**, not just the
 bake-off apps.
 
+> **This test cuts the disk out from under the FWB world.** Never run it with the
+> game servers up. FWB has lost world data before, after an unclean power loss
+> and after its volume moved between nodes straight after a clean stop. Do the
+> steps in "Stop the game servers first" before **each** of the two outages.
+
 **Blast radius, and the owner's sign-off before starting.** For at least 25
 minutes, twice, these are unavailable: the MinIO Terraform state backend
-(`terraform plan` and `apply` fail), the NFS and iSCSI volumes under
+(`terraform plan` and `apply` fail), the Minecraft servers FWB, FWB seed, crew
+lab and proving grounds, the FWB map and FWB's own backups, Loki (so no cluster
+logs during the outage), and every other NFS and iSCSI volume under
 `storage/k8s` (every PVC served by democratic-csi or truenas-csi hangs or goes
 read-only until the NAS returns), `storage/proxmox`, `storage/backup`, and the
 `platform-backup` NFS share if #232 is applied. Check which workloads use them:
@@ -880,10 +937,51 @@ Confirm it first:
 If it shows a `truenas-*` class, the database stalls with the NAS and E2, E3
 and E5 cannot pass: stop and record that instead of running the test.
 Record, on the ticket: the maintenance window, the workloads that will see the
-outage, and the owner's go-ahead. Do not start without it. The unclean outage
-(E7) is power-off without syncing, and loses writes in flight on every
-dataset, not only the bake-off ones. Keep LiteLLM writing
-throughout (a loop inserting a `bakeoff_marker` row every 10 seconds).
+outage, that the game servers are stopped, and the owner's go-ahead for this test
+by name. Do not start without it. Someone has to be next to the NAS to power it
+back on. The unclean outage (E7) is power-off without syncing, and loses writes
+in flight on every dataset, not only the bake-off ones.
+
+**Stop the game servers first.** Not run as a sequence yet; the commands come from
+`jdwillmsen/jdw-deployments` (`charts/*/README.md`,
+`docs/minecraft-fwb-restore-runbook.md`, `docs/world-guard.md`), which is
+authoritative for them.
+
+1. Tell players, and wait until nobody is online.
+2. Take a fresh FWB backup and check it is complete. The archives are on the NAS
+   too and the off-site copy is off by default, so copy the archive **off the
+   NAS** and compare its checksum. Without that copy, stop here. Proving grounds,
+   FWB seed and the crew lab have no backups at all: copy those worlds too, or
+   accept on the ticket that they may be lost.
+3. In a second terminal, follow the FWB log:
+   `kubectl --context admin@core -n jdwillmsen-prd logs -f jdwillmsen-minecraft-fwb-prd-minecraft-bedrock-0 -c jdwillmsen-minecraft-fwb-prd-minecraft-bedrock`.
+4. Scale the four servers to 0:
+
+   ```bash
+   for s in minecraft-fwb fwb-seed crew-lab proving-grounds; do
+     kubectl --context admin@core -n jdwillmsen-prd scale statefulset jdwillmsen-$s-prd-minecraft-bedrock --replicas=0
+   done
+   ```
+
+   The FWB log must end with `Quit correctly`. If it does not, stop: the world was
+   not closed cleanly, so do not cut power.
+5. Scale the FWB map to 0 as well (`deployment/jdwillmsen-minecraft-fwb-prd-map`),
+   then stop anything else the PV listing above shows on the NAS that can be
+   stopped.
+6. Wait until the volumes are detached. No `*-minecraft-bedrock-0` pod may be left,
+   and `kubectl --context admin@core get volumeattachment` must show none of the
+   volumes behind their claims. Check again that ArgoCD has not scaled anything
+   back up.
+
+**Start them again** only when the pool is healthy, `keystatus` is `available` on
+the encrypted datasets, and E4 has passed. Start FWB first, on its own. Its
+`world-guard` init container must log `"event": "clean"`, and the server log must
+show no `Corruption` or `Trying repair` line. If the guard holds the pod or
+reports damage, leave it held and follow `docs/world-guard.md`; do not delete the
+pod. Bring the others up once FWB is confirmed good.
+
+Keep LiteLLM writing throughout both outages (a loop inserting a `bakeoff_marker`
+row every 10 seconds).
 
 ```bash
 while true; do $SQL "INSERT INTO bakeoff_marker(note) VALUES ('reboot-test')"; sleep 10; done
@@ -897,7 +995,7 @@ while true; do $SQL "INSERT INTO bakeoff_marker(note) VALUES ('reboot-test')"; s
 | E4 | After the NAS is back, without touching anything | the app returns to `RUNNING` by itself; the pool and the encrypted datasets are unlocked (`keystatus available`); the firewall is back: `sudo iptables -S DOCKER-USER | grep S3-ALLOW` prints both jump rules and the devbox block test of 3.5 still gives `exit=28`; the archiver drains `ready` to 0 within 10 minutes of the app being up |
 | E5 | No WAL lost: recover a throwaway cluster to a `targetTime` in the middle of the outage window | it reaches Ready and holds the marker rows from before and during the outage up to that time; no `could not find WAL` in the recovery log |
 | E6 | The data is intact: `aws s3 ls --recursive` listing before and after is a superset with no errors; every object readable with `head-object`; Garage: `garage status` healthy and `block_resync_errored_blocks 0`; Versity: no xattr or iam error in its log | yes |
-| E7 | Repeat E2 to E6 with an unclean stop: `echo o | sudo tee /proc/sysrq-trigger` (immediate power-off with no sync, like losing power), then power on after another 25 minutes. It does not drop the pool, but in-flight writes are lost | same, with the allowance that objects being written at the instant of the stop may be absent, never corrupt, and the archiver re-sends them (a WAL segment is only deleted from `pg_wal` after a successful archive) |
+| E7 | With the game servers still stopped, or stopped again as above, repeat E2 to E6 with an unclean stop: `echo o | sudo tee /proc/sysrq-trigger` (immediate power-off with no sync, like losing power), then power on after another 25 minutes. It does not drop the pool, but in-flight writes are lost | same, with the allowance that objects being written at the instant of the stop may be absent, never corrupt, and the archiver re-sends them (a WAL segment is only deleted from `pg_wal` after a successful archive) |
 
 **Fail** if any WAL segment is lost (E5 or E7), if the app needs a manual start,
 if Garage's database needs `garage repair` after the unclean stop, or if the
@@ -959,5 +1057,6 @@ Not part of this runbook's changes; each is its own PR and run.
 In order: set `backups.enabled: false` in the platform repo and let ArgoCD
 sync; remove the Init/Shutdown firewall entry and run the 3.5 undo; delete both
 apps; delete the `s3-probe` pod and its secrets; delete the Vault entry; destroy the
-five `bakeoff-*` datasets (1 Undo). The tenant datasets from #232 are not
-touched.
+five `bakeoff-*` datasets (1 Undo). The tenant datasets from part A are not
+touched; they have their own rollback, for as long as they are empty
+(`truenas-tenant-backup-datasets.md`, 2.6).
