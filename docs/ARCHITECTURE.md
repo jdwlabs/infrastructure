@@ -636,14 +636,15 @@ five Proxmox nodes without copying data — this is the key benefit over the per
 ### 3. Scale In (Remove Workers)
 
 ```
-1. Detect worker VMIDs no longer in terraform.tfvars
-2. Cordon node (prevent new workloads)
-3. Drain node (move existing workloads)
-4. Remove from Kubernetes
-5. Remove from etcd (if CP)
-6. Destroy VM via Terraform
-7. Update HAProxy config
-8. Update state file
+1. Plan with Terraform; stop here if the plan is refused or declined
+2. Detect worker VMIDs no longer in terraform.tfvars
+3. Cordon node (prevent new workloads)
+4. Drain node (move existing workloads)
+5. Remove from Kubernetes
+6. Remove from etcd (if CP)
+7. Destroy VM via Terraform
+8. Update HAProxy config
+9. Update state file
 ```
 
 ### 4. Control Plane Replacement (Safe Removal)

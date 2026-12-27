@@ -1,0 +1,430 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/jdwlabs/infrastructure/bootstrap/internal/logging"
+	"github.com/jdwlabs/infrastructure/bootstrap/internal/terraform"
+	"github.com/jdwlabs/infrastructure/bootstrap/internal/types"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/zap/zaptest"
+)
+
+const (
+	cp0Address     = `proxmox_virtual_environment_vm.controlplane["cp-0"]`
+	worker0Address = `proxmox_virtual_environment_vm.worker["worker-0"]`
+	worker1Address = `proxmox_virtual_environment_vm.worker["worker-1"]`
+	devVMAddress   = `proxmox_virtual_environment_vm.dev_vm`
+	haproxyAddress = `proxmox_virtual_environment_vm.haproxy["haproxy-1"]`
+)
+
+// fakeTerraform records its arguments and answers from files in its own
+// directory. A plan writes its -out file only when it is accepted, as the real
+// binary does, and applying a destroy leaves state-after behind.
+const fakeTerraform = `#!/bin/sh
+here=$(dirname "$0")
+echo "terraform $*" >> "$here/calls"
+refuse_if_told() {
+	if [ "$(cat "$here/plan-exit")" = 1 ]; then
+		echo "Error: Instance cannot be destroyed" >&2
+		exit 1
+	fi
+}
+case "$1" in
+state)
+	[ "$2" = list ] || exit 0
+	[ -e "$here/state-unreadable" ] && exit 1
+	cat "$here/state-list"
+	;;
+plan)
+	refuse_if_told
+	for arg in "$@"; do
+		case "$arg" in -out=*) : > "${arg#-out=}" ;; esac
+	done
+	exit "$(cat "$here/plan-exit")"
+	;;
+show) echo '{}' ;;
+version) echo '{"terraform_version":"1.17.3"}' ;;
+apply | destroy)
+	refuse_if_told
+	if [ -e "$here/state-after" ]; then cp "$here/state-after" "$here/state-list"; fi
+	;;
+esac
+`
+
+const fakeKubectl = `#!/bin/sh
+here=$(dirname "$0")
+echo "kubectl $*" >> "$here/calls"
+case "$*" in
+*"get nodes"*)
+	echo "cp-0 Ready control-plane 1d v1.36.0 127.0.0.10 <none> Talos"
+	echo "worker-0 Ready <none> 1d v1.36.0 127.0.0.20 <none> Talos"
+	echo "worker-1 Ready <none> 1d v1.36.0 127.0.0.21 <none> Talos"
+	;;
+esac
+`
+
+const fakeTalosctl = `#!/bin/sh
+echo "talosctl $*" >> "$(dirname "$0")/calls"
+`
+
+// liveCluster is a bootstrapped cluster of one control plane and two workers,
+// with stand-ins for every binary that could reach it. worker-1 has left the
+// tfvars, so `up` wants to remove it.
+type liveCluster struct {
+	app       *App
+	bin       string
+	stateFile string
+}
+
+func newLiveCluster(t *testing.T) *liveCluster {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("the stand-in binaries are shell scripts")
+	}
+
+	bin := t.TempDir()
+	write := func(path, content string, mode os.FileMode) {
+		t.Helper()
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0755))
+		require.NoError(t, os.WriteFile(path, []byte(content), mode))
+	}
+	write(filepath.Join(bin, "terraform"), fakeTerraform, 0755)
+	write(filepath.Join(bin, "kubectl"), fakeKubectl, 0755)
+	write(filepath.Join(bin, "talosctl"), fakeTalosctl, 0755)
+	write(filepath.Join(bin, "calls"), "", 0644)
+	write(filepath.Join(bin, "plan-exit"), "0", 0644)
+	write(filepath.Join(bin, "state-list"), strings.Join([]string{
+		cp0Address, worker0Address, worker1Address, devVMAddress, haproxyAddress,
+	}, "\n")+"\n", 0644)
+	write(filepath.Join(bin, "state-after"), devVMAddress+"\n"+haproxyAddress+"\n", 0644)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	// Cluster state lives under the working directory.
+	root := t.TempDir()
+	t.Chdir(root)
+	t.Setenv("KUBECONFIG", filepath.Join(root, "kubeconfig"))
+
+	tfDir := filepath.Join(root, "terraform")
+	tfvars := filepath.Join(tfDir, "terraform.tfvars")
+	write(tfvars, `talos_control_configuration = [
+  {
+    node_name = "pve1"
+    vm_name   = "cp-0"
+    vmid      = 200
+    cpu_cores = 4
+    memory    = 8192
+    disk_size = 50
+  }
+]
+talos_worker_configuration = [
+  {
+    node_name = "pve1"
+    vm_name   = "worker-0"
+    vmid      = 300
+    cpu_cores = 4
+    memory    = 8192
+    disk_size = 50
+  }
+]
+`, 0644)
+
+	secretsDir := filepath.Join(root, "clusters", "test", "secrets")
+	write(filepath.Join(secretsDir, "talosconfig"), "context: test\ncontexts:\n  test:\n    endpoints: []\n", 0600)
+
+	deployed, err := json.Marshal(types.ClusterState{
+		ClusterName:        "test",
+		BootstrapCompleted: true,
+		FirstControlPlane:  200,
+		ControlPlanes:      []types.NodeState{{VMID: 200, IP: net.ParseIP("127.0.0.10")}},
+		Workers: []types.NodeState{
+			{VMID: 300, IP: net.ParseIP("127.0.0.20")},
+			{VMID: 301, IP: net.ParseIP("127.0.0.21")},
+		},
+	})
+	require.NoError(t, err)
+	stateFile := filepath.Join(root, "clusters", "test", "state", "bootstrap-state.json")
+	write(stateFile, string(deployed), 0600)
+
+	logger := zaptest.NewLogger(t)
+	return &liveCluster{
+		app: &App{
+			Cfg: &types.Config{
+				ClusterName:     "test",
+				TerraformDir:    tfDir,
+				TerraformTFVars: tfvars,
+				SecretsDir:      secretsDir,
+				AutoApprove:     true,
+				NoColor:         true,
+			},
+			Logger:  logger,
+			Session: &logging.RunSession{Logger: logger, Console: io.Discard, ConsoleFile: io.Discard},
+		},
+		bin:       bin,
+		stateFile: stateFile,
+	}
+}
+
+// set overwrites one of the files the fake terraform answers from.
+func (c *liveCluster) set(t *testing.T, name, content string) {
+	t.Helper()
+	require.NoError(t, os.WriteFile(filepath.Join(c.bin, name), []byte(content), 0644))
+}
+
+func (c *liveCluster) calls(t *testing.T) []string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(c.bin, "calls"))
+	require.NoError(t, err)
+	return strings.Split(strings.TrimSpace(string(data)), "\n")
+}
+
+func (c *liveCluster) state(t *testing.T) string {
+	t.Helper()
+	data, err := os.ReadFile(c.stateFile)
+	require.NoError(t, err)
+	return string(data)
+}
+
+// requireUntouched fails if anything but terraform's read-only commands ran, or
+// if the record of which nodes are deployed changed. Both removals and drains
+// ask kubectl for the node name before anything else, so no kubectl call means
+// neither started.
+func (c *liveCluster) requireUntouched(t *testing.T, stateBefore string) {
+	t.Helper()
+	for _, call := range c.calls(t) {
+		fields := strings.Fields(call)
+		require.Equal(t, "terraform", fields[0], "node tooling ran: %s", call)
+		require.NotContains(t, []string{"apply", "destroy"}, fields[1], "terraform changed something: %s", call)
+	}
+	require.Equal(t, stateBefore, c.state(t), "deployed node state changed")
+}
+
+func firstCall(calls []string, prefix string) int {
+	return slices.IndexFunc(calls, func(call string) bool { return strings.HasPrefix(call, prefix) })
+}
+
+func answerPrompts(t *testing.T, answers ...string) {
+	t.Helper()
+	r, w, err := os.Pipe()
+	require.NoError(t, err)
+	_, err = io.WriteString(w, strings.Join(answers, "\n")+"\n")
+	require.NoError(t, err)
+	require.NoError(t, w.Close())
+
+	stdin := os.Stdin
+	os.Stdin = r
+	t.Cleanup(func() {
+		os.Stdin = stdin
+		_ = r.Close()
+	})
+}
+
+func TestRunDown_RefusedPlanLeavesNodesUntouched(t *testing.T) {
+	for _, force := range []bool{false, true} {
+		for _, skipDrain := range []bool{false, true} {
+			t.Run(map[bool]string{false: "plain", true: "force"}[force]+
+				map[bool]string{false: "", true: " skip-drain"}[skipDrain], func(t *testing.T) {
+				c := newLiveCluster(t)
+				c.set(t, "plan-exit", "1")
+				before := c.state(t)
+
+				err := c.app.RunDown(context.Background(), skipDrain, force)
+
+				require.ErrorContains(t, err, "Instance cannot be destroyed")
+				c.requireUntouched(t, before)
+			})
+		}
+	}
+}
+
+func TestRunDown_UnreadableStateLeavesNodesUntouched(t *testing.T) {
+	for _, force := range []bool{false, true} {
+		t.Run(map[bool]string{false: "plain", true: "force"}[force], func(t *testing.T) {
+			c := newLiveCluster(t)
+			c.set(t, "state-unreadable", "")
+			before := c.state(t)
+
+			err := c.app.RunDown(context.Background(), false, force)
+
+			require.ErrorContains(t, err, "state list")
+			c.requireUntouched(t, before)
+		})
+	}
+}
+
+func TestRunDown_DeclinedPlanLeavesNodesUntouched(t *testing.T) {
+	c := newLiveCluster(t)
+	c.app.Cfg.AutoApprove = false
+	answerPrompts(t, "yes", "no")
+	before := c.state(t)
+
+	require.NoError(t, c.app.RunDown(context.Background(), false, false))
+
+	require.NotEqual(t, -1, firstCall(c.calls(t), "terraform plan"), "the plan should have been offered")
+	c.requireUntouched(t, before)
+}
+
+func TestRunDown_DryRunLeavesNodesUntouched(t *testing.T) {
+	c := newLiveCluster(t)
+	c.app.Cfg.DryRun = true
+	before := c.state(t)
+
+	require.NoError(t, c.app.RunDown(context.Background(), false, false))
+
+	require.NotEqual(t, -1, firstCall(c.calls(t), "terraform plan"), "a dry run should still plan")
+	c.requireUntouched(t, before)
+}
+
+func TestRunDown_AcceptedPlanDrainsThenDestroysOnlyTalosNodes(t *testing.T) {
+	for _, force := range []bool{false, true} {
+		t.Run(map[bool]string{false: "plain", true: "force"}[force], func(t *testing.T) {
+			c := newLiveCluster(t)
+
+			require.NoError(t, c.app.RunDown(context.Background(), false, force))
+
+			calls := c.calls(t)
+			plan := firstCall(calls, "terraform plan -destroy")
+			drain := firstCall(calls, "kubectl --context test drain")
+			apply := firstCall(calls, "terraform apply")
+			require.NotEqual(t, -1, plan)
+			require.NotEqual(t, -1, drain)
+			require.NotEqual(t, -1, apply)
+			assert.Less(t, plan, drain, "drained before the plan was accepted")
+			assert.Less(t, drain, apply, "destroyed before the drain")
+
+			var targets []string
+			for _, arg := range strings.Fields(calls[plan]) {
+				if target, ok := strings.CutPrefix(arg, "-target="); ok {
+					targets = append(targets, target)
+				}
+			}
+			assert.ElementsMatch(t, talosNodeTargets, targets)
+
+			var after types.ClusterState
+			require.NoError(t, json.Unmarshal([]byte(c.state(t)), &after))
+			assert.False(t, after.BootstrapCompleted, "the next up must bootstrap afresh")
+			assert.Empty(t, after.ControlPlanes)
+			assert.Empty(t, after.Workers)
+		})
+	}
+}
+
+func TestRunDown_NodesLeftInStateKeepBootstrapState(t *testing.T) {
+	c := newLiveCluster(t)
+	c.set(t, "state-after", worker0Address+"\n"+devVMAddress+"\n")
+	before := c.state(t)
+
+	err := c.app.RunDown(context.Background(), true, false)
+
+	require.ErrorContains(t, err, "still in state")
+	require.Equal(t, before, c.state(t))
+}
+
+func TestRunUp_RefusedPlanLeavesNodesUntouched(t *testing.T) {
+	c := newLiveCluster(t)
+	c.set(t, "plan-exit", "1")
+	before := c.state(t)
+
+	err := c.app.RunUp(context.Background(), false)
+
+	require.ErrorContains(t, err, "Instance cannot be destroyed")
+	c.requireUntouched(t, before)
+}
+
+func TestRunUp_DeclinedPlanLeavesNodesUntouched(t *testing.T) {
+	c := newLiveCluster(t)
+	c.set(t, "plan-exit", "2")
+	c.app.Cfg.AutoApprove = false
+	answerPrompts(t, "n")
+	before := c.state(t)
+
+	require.NoError(t, c.app.RunUp(context.Background(), false))
+
+	require.NotEqual(t, -1, firstCall(c.calls(t), "terraform plan"), "the plan should have been offered")
+	c.requireUntouched(t, before)
+}
+
+func TestRunUp_AcceptedPlanRemovesDepartingNodeBeforeApply(t *testing.T) {
+	c := newLiveCluster(t)
+	c.set(t, "plan-exit", "2")
+
+	// The config stops short of what reconcile needs, so the run ends right
+	// after the infrastructure step instead of looking for real machines.
+	err := c.app.RunUp(context.Background(), false)
+	require.ErrorContains(t, err, "configuration incomplete")
+
+	calls := c.calls(t)
+	plan := firstCall(calls, "terraform plan")
+	drain := firstCall(calls, "kubectl --context test drain worker-1")
+	apply := firstCall(calls, "terraform apply")
+	require.NotEqual(t, -1, plan)
+	require.NotEqual(t, -1, drain)
+	require.NotEqual(t, -1, apply)
+	assert.Less(t, plan, drain, "node removed before the plan was accepted")
+	assert.Less(t, drain, apply, "VM destroyed before its node was removed")
+	assert.Equal(t, -1, firstCall(calls, "kubectl --context test drain worker-0"))
+	assert.Equal(t, -1, firstCall(calls, "kubectl --context test drain cp-0"))
+}
+
+func TestVMsToStop(t *testing.T) {
+	vm := func(address, node string, id float64) terraform.StateResource {
+		return terraform.StateResource{
+			Address: address,
+			Type:    "proxmox_virtual_environment_vm",
+			Values:  map[string]interface{}{"vm_id": id, "node_name": node},
+		}
+	}
+	state := &terraform.StateOutput{Values: &terraform.StateValues{RootModule: &terraform.RootModule{
+		Resources: []terraform.StateResource{
+			vm(cp0Address, "pve1", 200),
+			vm(worker0Address, "pve2", 300),
+			vm(devVMAddress, "pve5", 500),
+			vm(haproxyAddress, "pve3", 199),
+			{Address: "proxmox_virtual_environment_file.dev_vm_cloud_init", Type: "proxmox_virtual_environment_file"},
+		},
+	}}}
+
+	assert.Equal(t, []stateVM{{200, "pve1"}, {300, "pve2"}}, vmsToStop(state, talosNodeTargets),
+		"a teardown must not stop the machines it keeps")
+	assert.Len(t, vmsToStop(state, nil), 4)
+	assert.Empty(t, vmsToStop(&terraform.StateOutput{}, nil))
+}
+
+func TestInTargets(t *testing.T) {
+	assert.True(t, inTargets(worker0Address, talosNodeTargets))
+	assert.True(t, inTargets("proxmox_virtual_environment_vm.worker", talosNodeTargets))
+	assert.False(t, inTargets("proxmox_virtual_environment_vm.worker_gpu", talosNodeTargets))
+	assert.False(t, inTargets(devVMAddress, talosNodeTargets))
+	assert.True(t, inTargets(devVMAddress, nil))
+}
+
+// The targets are written out by hand, so a renamed resource would turn `down`
+// into a plan that destroys nothing.
+func TestTalosNodeTargetsExistInTerraform(t *testing.T) {
+	tfDir := filepath.Join("..", "..", "..", "terraform")
+	files, err := filepath.Glob(filepath.Join(tfDir, "*.tf"))
+	require.NoError(t, err)
+	require.NotEmpty(t, files)
+
+	var config strings.Builder
+	for _, file := range files {
+		data, err := os.ReadFile(file)
+		require.NoError(t, err)
+		config.Write(data)
+	}
+	for _, target := range talosNodeTargets {
+		resourceType, name, ok := strings.Cut(target, ".")
+		require.True(t, ok)
+		assert.Contains(t, config.String(), `resource "`+resourceType+`" "`+name+`"`)
+	}
+}

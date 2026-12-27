@@ -400,7 +400,7 @@ func TestDownCmd(t *testing.T) {
 		cmd := downCmd(a)
 
 		assert.Equal(t, "down", cmd.Use)
-		assert.Equal(t, "Drain nodes, shut down VMs, and destroy infrastructure", cmd.Short)
+		assert.Equal(t, "Destroy the Talos nodes, leaving other machines alone", cmd.Short)
 		assert.NotNil(t, cmd.RunE)
 	})
 
@@ -421,7 +421,7 @@ func TestDownCmd(t *testing.T) {
 		flag := cmd.Flags().Lookup("force")
 		require.NotNil(t, flag)
 		assert.Equal(t, "false", flag.DefValue)
-		assert.Equal(t, "Force destroy (bypass safety checks)", flag.Usage)
+		assert.Equal(t, "Skip the final confirmation and graceful VM stop (a refused plan still stops)", flag.Usage)
 	})
 }
 
