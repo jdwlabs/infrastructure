@@ -193,7 +193,9 @@ its `.tf` file, and it stops nothing done in Proxmox itself.
 **`talops down` works on this state, and the Talos nodes are not protected.** It
 targets only the control plane and worker VMs, so the guards above do not stop
 it. Destroying those VMs deletes etcd and the Longhorn volumes on the workers'
-disks. `talops down --dry-run` stops after the plan.
+disks. `talops down --dry-run` stops after the plan. `down` also stops, with no
+node touched, if the plan reaches anything but those VMs, or if the state lists
+none of them while the bootstrap record still describes a cluster.
 
 `talops down` and `talops up` both plan before they touch a node. If Terraform
 refuses the plan, or you decline it, no node is drained or reset. A talops built

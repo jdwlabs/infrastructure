@@ -240,12 +240,56 @@ type destroyOptions struct {
 	// targets limits the destroy to these resource addresses, every instance
 	// included. Empty destroys everything in the state.
 	targets []string
-	// strict makes an unreadable state or a refused plan an error even with
-	// force, for callers that act on live nodes or on the result.
+	// strict makes an unreadable state, an unreadable plan or a refused plan an
+	// error even with force, for callers that act on live nodes or on the result.
 	strict bool
+	// clusterRecorded says the bootstrap record still describes a cluster. A state
+	// with nothing to destroy then contradicts it and is an error.
+	clusterRecorded bool
+	// loss tells the operator what goes with the resources, beyond their names.
+	loss string
 	// beforeDestroy runs once the plan is accepted and confirmed, before any VM
 	// is stopped.
 	beforeDestroy func(context.Context)
+}
+
+// planEffects lists the resources a plan deletes, and any it changes that lie
+// outside targets.
+func planEffects(plan *terraform.PlanOutput, targets []string) (deletions, outside []string) {
+	for _, rc := range plan.ResourceChanges {
+		changes := false
+		for _, action := range rc.Change.Actions {
+			switch action {
+			case "no-op", "read":
+			case "delete":
+				deletions = append(deletions, rc.Address)
+				changes = true
+			default:
+				changes = true
+			}
+		}
+		if changes && !inTargets(rc.Address, targets) {
+			outside = append(outside, rc.Address)
+		}
+	}
+	return deletions, outside
+}
+
+// printPreDestroyChecklist reminds the operator what a configured cluster needs
+// before its machines go. Callers that drain the nodes themselves set drains.
+func (app *App) printPreDestroyChecklist(drains bool) {
+	steps := []string{"talosctl -n <control-plane-ip> etcd snapshot etcd.db"}
+	if !drains {
+		steps = append(steps,
+			"kubectl drain <node> --ignore-daemonsets --delete-emptydir-data",
+			"kubectl delete node <node>")
+	}
+
+	app.Logger.Warn("a cluster is configured here", zap.String("cluster", app.Cfg.ClusterName))
+	_, _ = fmt.Fprintln(app.Session.Console, "\nPre-destruction checklist:")
+	for i, step := range steps {
+		_, _ = fmt.Fprintf(app.Session.Console, "  %d. %s\n", i+1, step)
+	}
 }
 
 // destroyInfra plans and carries out a destroy. It returns true when nothing it
@@ -294,31 +338,14 @@ func (app *App) destroyInfra(ctx context.Context, tfDir string, opts destroyOpti
 
 	resources = filterTargets(resources, opts.targets)
 	if len(resources) == 0 {
-		app.Logger.Info("no resources to destroy in state")
-		return true, nil
-	}
-
-	// Show resources
-	app.Logger.Info("resources to destroy", zap.Int("count", len(resources)))
-	for _, r := range resources {
-		_, _ = fmt.Fprintf(app.Session.Console, "  - %s\n", r)
-	}
-
-	// Check for active cluster (unless force)
-	if !force {
-		talosConfigDir := filepath.Join(tfDir, "..", "config")
-		talosConfigPath := filepath.Join(talosConfigDir, "talosconfig")
-		kubeconfigPath := filepath.Join(talosConfigDir, "kubeconfig")
-		if fileExists(talosConfigPath) && fileExists(kubeconfigPath) {
-			app.Logger.Warn("active Kubernetes cluster detected",
-				zap.String("config_dir", talosConfigDir))
-			_, _ = fmt.Fprintln(app.Session.Console, "\nPre-destruction checklist:")
-			_, _ = fmt.Fprintln(app.Session.Console, "  1. kubectl drain <node> --ignore-daemonsets --delete-emptydir-data")
-			_, _ = fmt.Fprintln(app.Session.Console, "  2. kubectl delete node <node>")
-			_, _ = fmt.Fprintln(app.Session.Console, "  3. talosctl etcd snapshot backup.yaml")
-			_, _ = fmt.Fprintln(app.Session.Console)
+		if opts.clusterRecorded {
+			return false, fmt.Errorf("terraform state lists no Talos nodes, but the bootstrap record still describes a cluster: " +
+				"check that this is the right state; the record is unchanged")
 		}
+		app.Logger.Info("no resources to destroy in state")
+		return !app.Cfg.DryRun, nil
 	}
+	app.Logger.Info("resources in state", zap.Int("count", len(resources)))
 
 	// Backup
 	if !app.Cfg.SkipBackup {
@@ -345,12 +372,35 @@ func (app *App) destroyInfra(ctx context.Context, tfDir string, opts destroyOpti
 		app.Logger.Warn("destroy plan failed", zap.Error(err))
 	}
 
-	// Show destroy count
-	if _, statErr := os.Stat(planFile); statErr == nil {
-		planOutput, err := runner.ShowJSON(ctx, planFile)
-		if err == nil {
-			app.Logger.Warn("will destroy resources", zap.Int("count", len(planOutput.ResourceChanges)))
+	// Show what goes. The plan decides that, not the state list: a targeted
+	// destroy also takes whatever depends on a target.
+	toDestroy := resources
+	planOutput, err := runner.ShowJSON(ctx, planFile)
+	if err != nil {
+		if opts.strict {
+			return false, fmt.Errorf("read destroy plan: %w", err)
 		}
+		app.Logger.Warn("could not read destroy plan, listing the state instead", zap.Error(err))
+	} else {
+		deletions, outside := planEffects(planOutput, opts.targets)
+		if len(outside) > 0 {
+			return false, fmt.Errorf("destroy plan reaches beyond its targets: %s", strings.Join(outside, ", "))
+		}
+		if opts.strict && len(deletions) == 0 {
+			return false, fmt.Errorf("destroy plan deletes nothing, though the state lists %d resource(s)", len(resources))
+		}
+		toDestroy = deletions
+	}
+
+	app.Logger.Warn("will destroy resources", zap.Int("count", len(toDestroy)))
+	for _, address := range toDestroy {
+		_, _ = fmt.Fprintf(app.Session.Console, "  - %s\n", address)
+	}
+	if opts.loss != "" {
+		_, _ = fmt.Fprintf(app.Session.Console, "\n%s\n", opts.loss)
+	}
+	if !force && fileExists(filepath.Join(app.Cfg.SecretsDir, "talosconfig")) {
+		app.printPreDestroyChecklist(opts.beforeDestroy != nil)
 	}
 
 	if app.Cfg.DryRun {
@@ -416,6 +466,9 @@ func (app *App) destroyInfra(ctx context.Context, tfDir string, opts destroyOpti
 
 	remaining, err := runner.StateList(ctx)
 	if err != nil {
+		if opts.strict {
+			return false, fmt.Errorf("destroy ran, but what is left in state could not be read: %w", err)
+		}
 		app.Logger.Warn("could not confirm what is left in state", zap.Error(err))
 		return true, nil
 	}

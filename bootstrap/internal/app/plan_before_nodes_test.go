@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -53,11 +54,16 @@ plan)
 	done
 	exit "$(cat "$here/plan-exit")"
 	;;
-show) echo '{}' ;;
+show)
+	if [ -z "$3" ]; then echo '{}'; exit 0; fi
+	[ -e "$here/plan-unreadable" ] && exit 1
+	cat "$here/plan.json"
+	;;
 version) echo '{"terraform_version":"1.17.3"}' ;;
 apply | destroy)
 	refuse_if_told
 	if [ -e "$here/state-after" ]; then cp "$here/state-after" "$here/state-list"; fi
+	if [ -e "$here/lose-state-after" ]; then : > "$here/state-unreadable"; fi
 	;;
 esac
 `
@@ -83,6 +89,7 @@ echo "talosctl $*" >> "$(dirname "$0")/calls"
 // tfvars, so `up` wants to remove it.
 type liveCluster struct {
 	app       *App
+	console   *bytes.Buffer
 	bin       string
 	stateFile string
 }
@@ -108,6 +115,7 @@ func newLiveCluster(t *testing.T) *liveCluster {
 		cp0Address, worker0Address, worker1Address, devVMAddress, haproxyAddress,
 	}, "\n")+"\n", 0644)
 	write(filepath.Join(bin, "state-after"), devVMAddress+"\n"+haproxyAddress+"\n", 0644)
+	write(filepath.Join(bin, "plan.json"), destroyPlanJSON(t, cp0Address, worker0Address, worker1Address), 0644)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	// Cluster state lives under the working directory.
@@ -157,6 +165,7 @@ talos_worker_configuration = [
 	write(stateFile, string(deployed), 0600)
 
 	logger := zaptest.NewLogger(t)
+	console := &bytes.Buffer{}
 	return &liveCluster{
 		app: &App{
 			Cfg: &types.Config{
@@ -168,11 +177,27 @@ talos_worker_configuration = [
 				NoColor:         true,
 			},
 			Logger:  logger,
-			Session: &logging.RunSession{Logger: logger, Console: io.Discard, ConsoleFile: io.Discard},
+			Session: &logging.RunSession{Logger: logger, Console: console, ConsoleFile: io.Discard},
 		},
+		console:   console,
 		bin:       bin,
 		stateFile: stateFile,
 	}
+}
+
+// destroyPlanJSON is what terraform show prints for a plan deleting addresses.
+func destroyPlanJSON(t *testing.T, addresses ...string) string {
+	t.Helper()
+	plan := terraform.PlanOutput{}
+	for _, address := range addresses {
+		plan.ResourceChanges = append(plan.ResourceChanges, terraform.ResourceChange{
+			Address: address,
+			Change:  terraform.Change{Actions: []string{"delete"}},
+		})
+	}
+	data, err := json.Marshal(plan)
+	require.NoError(t, err)
+	return string(data)
 }
 
 // set overwrites one of the files the fake terraform answers from.
@@ -330,6 +355,128 @@ func TestRunDown_NodesLeftInStateKeepBootstrapState(t *testing.T) {
 	require.Equal(t, before, c.state(t))
 }
 
+func TestRunDown_NoTalosNodesInStateKeepsBootstrapRecord(t *testing.T) {
+	for _, dryRun := range []bool{false, true} {
+		for _, force := range []bool{false, true} {
+			t.Run(map[bool]string{false: "plain", true: "force"}[force]+
+				map[bool]string{false: "", true: " dry-run"}[dryRun], func(t *testing.T) {
+				c := newLiveCluster(t)
+				c.set(t, "state-list", devVMAddress+"\n")
+				c.app.Cfg.DryRun = dryRun
+				before := c.state(t)
+
+				err := c.app.RunDown(context.Background(), false, force)
+
+				require.ErrorContains(t, err, "bootstrap record still describes a cluster")
+				c.requireUntouched(t, before)
+			})
+		}
+	}
+}
+
+func TestRunDown_UnconfirmedDestroyKeepsBootstrapRecord(t *testing.T) {
+	for _, force := range []bool{false, true} {
+		t.Run(map[bool]string{false: "plain", true: "force"}[force], func(t *testing.T) {
+			c := newLiveCluster(t)
+			c.set(t, "lose-state-after", "")
+			before := c.state(t)
+
+			err := c.app.RunDown(context.Background(), true, force)
+
+			require.ErrorContains(t, err, "could not be read")
+			require.NotEqual(t, -1, firstCall(c.calls(t), "terraform apply"))
+			require.Equal(t, before, c.state(t))
+		})
+	}
+}
+
+func TestRunDown_UnexpectedPlanLeavesNodesUntouched(t *testing.T) {
+	const surprise = "proxmox_virtual_environment_file.surprise"
+	tests := []struct {
+		name    string
+		arrange func(t *testing.T, c *liveCluster)
+		wantErr string
+	}{
+		{
+			name: "reaches beyond the Talos nodes",
+			arrange: func(t *testing.T, c *liveCluster) {
+				c.set(t, "plan.json", destroyPlanJSON(t, cp0Address, worker0Address, worker1Address, surprise))
+			},
+			wantErr: surprise,
+		},
+		{
+			name:    "cannot be read",
+			arrange: func(t *testing.T, c *liveCluster) { c.set(t, "plan-unreadable", "") },
+			wantErr: "read destroy plan",
+		},
+		{
+			name:    "deletes nothing",
+			arrange: func(t *testing.T, c *liveCluster) { c.set(t, "plan.json", destroyPlanJSON(t)) },
+			wantErr: "deletes nothing",
+		},
+	}
+	for _, tt := range tests {
+		for _, force := range []bool{false, true} {
+			t.Run(tt.name+map[bool]string{false: "", true: " force"}[force], func(t *testing.T) {
+				c := newLiveCluster(t)
+				tt.arrange(t, c)
+				before := c.state(t)
+
+				err := c.app.RunDown(context.Background(), false, force)
+
+				require.ErrorContains(t, err, tt.wantErr)
+				c.requireUntouched(t, before)
+			})
+		}
+	}
+}
+
+func TestRunDown_ShowsThePlanBeforeTheFinalQuestion(t *testing.T) {
+	c := newLiveCluster(t)
+	c.app.Cfg.AutoApprove = false
+	answerPrompts(t, "yes", "no")
+
+	require.NoError(t, c.app.RunDown(context.Background(), false, false))
+
+	planned, _, asked := strings.Cut(c.console.String(), "to confirm:")
+	require.True(t, asked, "the final question was never asked")
+	_, planned, _ = strings.Cut(planned, "to plan it:")
+	for _, want := range []string{
+		cp0Address, worker0Address, worker1Address,
+		`cluster "test"`, "etcd", "Longhorn", "etcd snapshot",
+	} {
+		assert.Contains(t, planned, want)
+	}
+	assert.NotContains(t, planned, devVMAddress)
+}
+
+func TestRunDown_DryRunAsksNothing(t *testing.T) {
+	c := newLiveCluster(t)
+	c.app.Cfg.AutoApprove = false
+	c.app.Cfg.DryRun = true
+	answerPrompts(t)
+	before := c.state(t)
+
+	require.NoError(t, c.app.RunDown(context.Background(), false, false))
+
+	assert.NotContains(t, c.console.String(), "Type ")
+	assert.Contains(t, c.console.String(), worker1Address)
+	c.requireUntouched(t, before)
+}
+
+func TestRunInfraDestroy_ListsThePlannedDeletions(t *testing.T) {
+	const image = "proxmox_virtual_environment_download_file.image"
+	c := newLiveCluster(t)
+	c.app.Cfg.DryRun = true
+	c.set(t, "plan.json", destroyPlanJSON(t, cp0Address, image))
+
+	require.NoError(t, c.app.RunInfraDestroy(context.Background(), c.app.Cfg.TerraformDir, false, true))
+
+	assert.Contains(t, c.console.String(), cp0Address)
+	assert.Contains(t, c.console.String(), image)
+	assert.Contains(t, c.console.String(), "kubectl drain")
+}
+
 func TestRunUp_RefusedPlanLeavesNodesUntouched(t *testing.T) {
 	c := newLiveCluster(t)
 	c.set(t, "plan-exit", "1")
@@ -398,6 +545,27 @@ func TestVMsToStop(t *testing.T) {
 		"a teardown must not stop the machines it keeps")
 	assert.Len(t, vmsToStop(state, nil), 4)
 	assert.Empty(t, vmsToStop(&terraform.StateOutput{}, nil))
+}
+
+func TestPlanEffects(t *testing.T) {
+	change := func(address string, actions ...string) terraform.ResourceChange {
+		return terraform.ResourceChange{Address: address, Change: terraform.Change{Actions: actions}}
+	}
+	plan := &terraform.PlanOutput{ResourceChanges: []terraform.ResourceChange{
+		change(cp0Address, "delete"),
+		change(worker0Address, "no-op"),
+		change(devVMAddress, "no-op"),
+		change("data.proxmox_nodes.all", "read"),
+		change(haproxyAddress, "update"),
+		change("proxmox_virtual_environment_file.snippet", "delete", "create"),
+	}}
+
+	deletions, outside := planEffects(plan, talosNodeTargets)
+	assert.Equal(t, []string{cp0Address, "proxmox_virtual_environment_file.snippet"}, deletions)
+	assert.Equal(t, []string{haproxyAddress, "proxmox_virtual_environment_file.snippet"}, outside)
+
+	_, outside = planEffects(plan, nil)
+	assert.Empty(t, outside)
 }
 
 func TestInTargets(t *testing.T) {
