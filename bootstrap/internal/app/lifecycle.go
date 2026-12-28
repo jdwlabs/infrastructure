@@ -331,8 +331,18 @@ func (app *App) RunPruneNodes(ctx context.Context) error {
 // destroy plan and the operator has confirmed it; force does not override a
 // refused plan.
 func (app *App) RunDown(ctx context.Context, skipDrain, force bool) error {
-	if !app.Cfg.AutoApprove {
-		_, _ = fmt.Fprint(app.Session.Console, "This will DESTROY the cluster. Type \"yes\": ")
+	deployed, err := app.loadDeployedState(ctx)
+	if err != nil {
+		return fmt.Errorf("down: %w", err)
+	}
+	loss := fmt.Sprintf("This deletes cluster %q: its Talos VMs, etcd and every Longhorn volume on their disks.", app.Cfg.ClusterName)
+
+	if !app.Cfg.AutoApprove && !app.Cfg.DryRun {
+		ask := `Type "yes" to plan it: `
+		if force {
+			ask = `Type "yes" to go ahead with no further question: `
+		}
+		_, _ = fmt.Fprintf(app.Session.Console, "%s\n%s", loss, ask)
 		var resp string
 		_, _ = fmt.Scanln(&resp)
 		_, _ = fmt.Fprintln(app.Session.ConsoleFile, resp)
@@ -352,6 +362,9 @@ func (app *App) RunDown(ctx context.Context, skipDrain, force bool) error {
 		graceful: true,
 		targets:  talosNodeTargets,
 		strict:   true,
+		loss:     loss,
+		clusterRecorded: deployed.BootstrapCompleted ||
+			len(deployed.ControlPlanes) > 0 || len(deployed.Workers) > 0,
 	}
 	if !skipDrain {
 		opts.beforeDestroy = func(ctx context.Context) {
@@ -421,18 +434,27 @@ func (app *App) resetBootstrapState(ctx context.Context) {
 	}
 }
 
-func (app *App) drainAllNodes(ctx context.Context) error {
+// loadDeployedState reads the bootstrap record of the cluster named in tfvars.
+func (app *App) loadDeployedState(ctx context.Context) (*types.ClusterState, error) {
 	stateMgr := state.NewManager(app.Cfg, app.Logger)
 	if err := stateMgr.ResolveTFVarsPath(); err != nil {
-		return fmt.Errorf("resolve tfvars: %w", err)
+		return nil, fmt.Errorf("resolve tfvars: %w", err)
 	}
 	if err := stateMgr.LoadTerraformExtras(ctx); err != nil {
-		return fmt.Errorf("load terraform extras: %w", err)
+		return nil, fmt.Errorf("load terraform extras: %w", err)
 	}
 
 	deployed, err := stateMgr.LoadDeployedState(ctx)
 	if err != nil {
-		return fmt.Errorf("load deployed state: %w", err)
+		return nil, fmt.Errorf("load deployed state: %w", err)
+	}
+	return deployed, nil
+}
+
+func (app *App) drainAllNodes(ctx context.Context) error {
+	deployed, err := app.loadDeployedState(ctx)
+	if err != nil {
+		return err
 	}
 
 	k8sClient := kubectl.NewClient(app.Logger)
