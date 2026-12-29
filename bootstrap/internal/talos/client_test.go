@@ -269,44 +269,12 @@ func TestValidateRemovalQuorum(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if tt.currentCount <= 0 {
-				err := errors.New("invalid control plane count")
-				if tt.wantErr {
-					assert.Contains(t, err.Error(), tt.errContains)
-				}
-				return
-			}
-
-			if tt.healthyMembers == 0 {
-				err := errors.New("no healthy etcd members found")
-				if tt.wantErr {
-					assert.Contains(t, err.Error(), tt.errContains)
-				}
-				return
-			}
-
-			afterRemoval := tt.healthyMembers - 1
-			minQuorum := (tt.currentCount / 2) + 1
-
-			if afterRemoval < 1 {
-				err := errors.New("at least 1 healthy member is required")
-				if tt.wantErr {
-					assert.Contains(t, err.Error(), tt.errContains)
-				}
-				return
-			}
-
-			if afterRemoval < minQuorum {
-				err := errors.New("would violate etcd quorum")
-				if tt.wantErr {
-					assert.Contains(t, err.Error(), tt.errContains)
-				}
-				return
-			}
-
+			err := RemovalQuorum(tt.healthyMembers, tt.currentCount)
 			if tt.wantErr {
-				t.Errorf("Expected error but got none")
+				assert.ErrorContains(t, err, tt.errContains)
+				return
 			}
+			assert.NoError(t, err)
 		})
 	}
 }

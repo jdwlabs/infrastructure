@@ -532,24 +532,17 @@ func (c *Client) GetClusterMembers(ctx context.Context, endpoint net.IP) ([]stri
 	return addrs, nil
 }
 
-// ValidateRemovalQuorum checks if removing a control plane would violate the etcd quorum
-func (c *Client) ValidateRemovalQuorum(ctx context.Context, endpoint net.IP, currentCPCount int) error {
+// RemovalQuorum checks that taking one of memberCount etcd members out of a
+// cluster of currentCPCount control planes leaves that cluster its majority.
+func RemovalQuorum(memberCount, currentCPCount int) error {
 	if currentCPCount <= 0 {
 		return fmt.Errorf("invalid control plane count: %d", currentCPCount)
 	}
-
-	members, err := c.GetEtcdMembers(ctx, endpoint)
-	if err != nil {
-		return fmt.Errorf("failed to get etcd members for quorum validation: %w", err)
-	}
-
-	healthyCount := len(members)
-
-	if healthyCount == 0 {
+	if memberCount <= 0 {
 		return fmt.Errorf("no healthy etcd members found")
 	}
 
-	afterRemoval := healthyCount - 1
+	afterRemoval := memberCount - 1
 	minQuorum := (currentCPCount / 2) + 1
 
 	if afterRemoval < 1 {

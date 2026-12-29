@@ -44,15 +44,6 @@ func (app *App) RunUp(ctx context.Context, skipInfra bool) error {
 	return nil
 }
 
-// removalTalos is the part of the Talos API that taking a node out of the
-// cluster needs.
-type removalTalos interface {
-	ValidateRemovalQuorum(ctx context.Context, endpoint net.IP, currentCPCount int) error
-	GetEtcdMemberIDByIP(ctx context.Context, endpoint, nodeIP net.IP) (uint64, error)
-	RemoveEtcdMember(ctx context.Context, endpoint net.IP, memberID uint64) error
-	ResetNode(ctx context.Context, ip net.IP, graceful bool) error
-}
-
 // planDepartingNodes checks that the nodes which left the desired state can be
 // taken out of the cluster, and returns the work that does it while they are
 // still reachable, just before terraform destroys their VMs. The check only
@@ -121,10 +112,7 @@ func (app *App) planDepartingNodes(ctx context.Context, infraPlan *terraform.Pla
 	if err := talosClient.Initialize(ctx); err != nil {
 		return nil, fmt.Errorf("initialize talos client: %w", err)
 	}
-	var nodes removalTalos = talosClient
-	if app.removalTalos != nil {
-		nodes = app.removalTalos
-	}
+	nodes := app.removalAPI(talosClient)
 
 	k8sClient := kubectl.NewClient(app.Logger)
 	k8sClient.SetContext(cfg.ClusterName)
@@ -146,22 +134,15 @@ func (app *App) planDepartingNodes(ctx context.Context, infraPlan *terraform.Pla
 	}
 
 	// Checked before any node is touched, so a refusal leaves workers in place too.
-	if len(plan.RemoveControlPlanes) > 0 && len(deployed.ControlPlanes) > 0 {
-		firstHealthyCP := deployed.ControlPlanes[0].IP
-		remainingCPs := len(deployed.ControlPlanes)
-
-		for i := range plan.RemoveControlPlanes {
-			if err := nodes.ValidateRemovalQuorum(ctx, firstHealthyCP, remainingCPs); err != nil {
-				return nil, fmt.Errorf("quorum safety check failed for removal %d/%d: %w", i+1, len(plan.RemoveControlPlanes), err)
-			}
-			remainingCPs--
-		}
+	endpoint, err := checkControlPlaneRemoval(ctx, nodes, deployed.ControlPlanes, plan.RemoveControlPlanes)
+	if err != nil {
+		return nil, err
 	}
 
 	app.printDepartingNodes(deployed, plan)
 
 	return func(ctx context.Context) error {
-		return app.removeDepartingNodes(ctx, stateMgr, deployed, plan, k8sClient, nodes)
+		return app.removeDepartingNodes(ctx, stateMgr, deployed, plan, k8sClient, nodes, endpoint)
 	}, nil
 }
 
@@ -190,6 +171,7 @@ func (app *App) removeDepartingNodes(
 	plan *types.ReconcilePlan,
 	k8sClient *kubectl.Client,
 	nodes removalTalos,
+	endpoint net.IP,
 ) error {
 	app.Logger.Info("pre-infra removal: nodes need graceful removal before terraform destroy",
 		zap.Int("workers", len(plan.RemoveWorkers)),
@@ -234,16 +216,7 @@ func (app *App) removeDepartingNodes(
 		}
 
 		if nodeIP != nil {
-			// Find a healthy CP that isn't the one being removed for etcd operations
-			var healthyEndpoint net.IP
-			for _, cp := range deployed.ControlPlanes {
-				if cp.VMID != vmid {
-					healthyEndpoint = cp.IP
-					break
-				}
-			}
-
-			if err := app.removeNodeFromCluster(ctx, k8sClient, nodes, vmid, nodeIP, types.RoleControlPlane, healthyEndpoint, true); err != nil {
+			if err := app.removeNodeFromCluster(ctx, k8sClient, nodes, vmid, nodeIP, types.RoleControlPlane, endpoint, true); err != nil {
 				return err
 			}
 		}
@@ -284,6 +257,9 @@ func (app *App) removeNodeFromCluster(
 	}
 
 	// Remove from etcd before deleting from K8s (control planes only)
+	if role == types.RoleControlPlane && healthyEndpoint == nil && requireEtcdRemoval {
+		return fmt.Errorf("no control plane left to remove the etcd member of VMID %d through", vmid)
+	}
 	if role == types.RoleControlPlane && healthyEndpoint != nil {
 		memberID, err := talosClient.GetEtcdMemberIDByIP(ctx, healthyEndpoint, nodeIP)
 		if err == nil {
