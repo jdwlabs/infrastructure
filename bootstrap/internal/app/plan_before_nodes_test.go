@@ -16,6 +16,8 @@ import (
 	"testing"
 
 	"github.com/jdwlabs/infrastructure/bootstrap/internal/logging"
+	"github.com/jdwlabs/infrastructure/bootstrap/internal/state"
+	"github.com/jdwlabs/infrastructure/bootstrap/internal/talos"
 	"github.com/jdwlabs/infrastructure/bootstrap/internal/terraform"
 	"github.com/jdwlabs/infrastructure/bootstrap/internal/types"
 	"github.com/stretchr/testify/assert"
@@ -862,6 +864,111 @@ func TestRunDown_OtherClusterNameIsRefused(t *testing.T) {
 			})
 		}
 	}
+}
+
+// needsBootstrap reports what reconcile would plan for freshly created VMs
+// whose configs render as before.
+func (c *liveCluster) needsBootstrap(t *testing.T) (empty, bootstrap bool) {
+	t.Helper()
+	mgr := state.NewManager(c.app.Cfg, c.app.Logger)
+	desired, err := mgr.LoadDesiredState(context.Background())
+	require.NoError(t, err)
+	deployed, err := mgr.LoadDeployedState(context.Background())
+	require.NoError(t, err)
+	for vmid, spec := range desired {
+		path := mgr.NodeConfigPath(vmid, spec.Role)
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0755))
+		require.NoError(t, os.WriteFile(path, []byte("config"), 0600))
+		hash, err := talos.HashFile(path)
+		require.NoError(t, err)
+		for _, nodes := range [][]types.NodeState{deployed.ControlPlanes, deployed.Workers} {
+			for i := range nodes {
+				if nodes[i].VMID == vmid {
+					nodes[i].ConfigHash = hash
+				}
+			}
+		}
+	}
+	// The departed worker would otherwise count as a change of its own.
+	deployed.Workers = slices.DeleteFunc(deployed.Workers, func(n types.NodeState) bool { return n.VMID == 301 })
+	c.record(t, *deployed)
+	plan, err := mgr.BuildReconcilePlan(context.Background(), desired, deployed, nil)
+	require.NoError(t, err)
+	return plan.IsEmpty(), plan.NeedsBootstrap
+}
+
+// destroyWithoutRecordingIt leaves the VMs destroyed and the record stale.
+func destroyWithoutRecordingIt(t *testing.T, c *liveCluster) {
+	t.Helper()
+	c.set(t, "lose-state-after", "")
+	err := c.app.RunDown(context.Background(), true, false)
+	require.ErrorContains(t, err, "--clear-record")
+	require.NoError(t, os.Remove(filepath.Join(c.bin, "state-unreadable")))
+	require.NoError(t, os.Remove(filepath.Join(c.bin, "lose-state-after")))
+}
+
+func TestRunDown_ClearRecordAfterAnUnrecordedDestroy(t *testing.T) {
+	c := newLiveCluster(t)
+	destroyWithoutRecordingIt(t, c)
+
+	err := c.app.RunDown(context.Background(), true, false)
+	require.ErrorContains(t, err, "talops down --clear-record", "the rerun must name the way out")
+
+	empty, _ := c.needsBootstrap(t)
+	require.True(t, empty, "the stale record should be what hides the new machines")
+
+	c.app.Cfg.ClearRecord = true
+	require.NoError(t, c.app.RunDown(context.Background(), false, false))
+
+	empty, bootstrap := c.needsBootstrap(t)
+	assert.False(t, empty, "up would report no node changes required")
+	assert.True(t, bootstrap)
+}
+
+func TestRunDown_ClearRecordIsConfirmed(t *testing.T) {
+	for _, force := range []bool{false, true} {
+		for _, dryRun := range []bool{false, true} {
+			t.Run(fmt.Sprintf("force=%v dry-run=%v", force, dryRun), func(t *testing.T) {
+				c := newLiveCluster(t)
+				c.set(t, "state-list", devVMAddress+"\n")
+				c.app.Cfg.ClearRecord = true
+				c.app.Cfg.AutoApprove = false
+				c.app.Cfg.DryRun = dryRun
+				answerPrompts(t, "n")
+				before := c.state(t)
+
+				require.NoError(t, c.app.RunDown(context.Background(), false, force))
+
+				c.requireUntouched(t, before)
+			})
+		}
+	}
+}
+
+func TestRunDown_ClearRecordRefusedWhileVMsRemain(t *testing.T) {
+	c := newLiveCluster(t)
+	c.app.Cfg.ClearRecord = true
+	before := c.state(t)
+
+	err := c.app.RunDown(context.Background(), false, false)
+
+	require.ErrorContains(t, err, "still lists 3 Talos VM(s)")
+	c.requireUntouched(t, before)
+}
+
+func TestRunDown_UnsavedRecordResetIsAnError(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	c := newLiveCluster(t)
+	dir := filepath.Dir(c.stateFile)
+	require.NoError(t, os.Chmod(dir, 0500))
+	t.Cleanup(func() { _ = os.Chmod(dir, 0700) })
+
+	err := c.app.RunDown(context.Background(), true, false)
+
+	require.ErrorContains(t, err, "talops down --clear-record")
+	require.NotEqual(t, -1, firstCall(c.calls(t), "terraform apply"))
 }
 
 func TestVMsToStop(t *testing.T) {

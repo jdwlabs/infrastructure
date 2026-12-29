@@ -408,7 +408,8 @@ func (app *App) destroyInfra(ctx context.Context, tfDir string, opts destroyOpti
 	if len(resources) == 0 {
 		if opts.clusterRecorded {
 			return false, fmt.Errorf("terraform state lists no Talos nodes, but the bootstrap record still describes a cluster: " +
-				"check that this is the right state; the record is unchanged")
+				"check that this is the right state; the record is unchanged. " +
+				"If the machines really are gone, run `talops down --clear-record`")
 		}
 		app.Logger.Info("no resources to destroy in state")
 		return !app.Cfg.DryRun, nil
@@ -541,7 +542,8 @@ func (app *App) destroyInfra(ctx context.Context, tfDir string, opts destroyOpti
 	remaining, err := runner.StateList(ctx)
 	if err != nil {
 		if opts.strict {
-			return false, fmt.Errorf("destroy ran, but what is left in state could not be read: %w", err)
+			return false, fmt.Errorf("destroy ran, but what is left in state could not be read, so the bootstrap record is unchanged; "+
+				"run `talops down` again, or `talops down --clear-record` once no Talos VM is left: %w", err)
 		}
 		app.Logger.Warn("could not confirm what is left in state", zap.Error(err))
 		return true, nil

@@ -236,6 +236,8 @@ type Config struct {
 
 	// DestroyUnrecordedVMs lets `down` destroy VMs the bootstrap record does not list.
 	DestroyUnrecordedVMs bool
+	// ClearRecord makes `down` only clear the record of a cluster whose VMs are gone.
+	ClearRecord bool
 
 	// Infra management
 	TerraformDir string `json:"terraform_dir,omitempty"` // Directory containing .tf files
