@@ -691,6 +691,20 @@ func (app *App) executePlan(
 		}
 	}
 
+	// Checked before any node is touched, so a refusal leaves workers in place too.
+	var etcdEndpoint net.IP
+	if len(plan.RemoveControlPlanes) > 0 && len(deployed.ControlPlanes) > 0 && !cfg.DryRun {
+		var err error
+		etcdEndpoint, err = checkControlPlaneRemoval(ctx, app.removalAPI(talosClient), deployed.ControlPlanes, plan.RemoveControlPlanes)
+		if err != nil {
+			app.Logger.Error("quorum safety check failed", zap.Error(err))
+			return err
+		}
+		app.Logger.Info("quorum safety check passed",
+			zap.Int("current_cps", len(deployed.ControlPlanes)),
+			zap.Int("removing", len(plan.RemoveControlPlanes)))
+	}
+
 	// Phase 1: Remove workers
 	if len(plan.RemoveWorkers) > 0 {
 		app.Logger.Info("removing workers", zap.Int("count", len(plan.RemoveWorkers)))
@@ -712,7 +726,7 @@ func (app *App) executePlan(
 
 			if nodeIP != nil {
 				// Without requireEtcdRemoval the removal only warns.
-				_ = app.removeNodeFromCluster(ctx, k8sClient, talosClient, vmid, nodeIP, types.RoleWorker, nil, false)
+				_ = app.removeNodeFromCluster(ctx, k8sClient, app.removalAPI(talosClient), vmid, nodeIP, types.RoleWorker, nil, false)
 			}
 
 			stateMgr.RemoveNodeState(deployed, vmid, types.RoleWorker)
@@ -723,23 +737,6 @@ func (app *App) executePlan(
 	if len(plan.RemoveControlPlanes) > 0 {
 		app.Logger.Info("removing control planes", zap.Int("count", len(plan.RemoveControlPlanes)))
 		audit("REMOVE-CPS", fmt.Sprintf("count=%d vmids=%v", len(plan.RemoveControlPlanes), plan.RemoveControlPlanes))
-
-		if len(deployed.ControlPlanes) > 0 && !cfg.DryRun {
-			firstHealthyCP := deployed.ControlPlanes[0].IP
-			remainingCPs := len(deployed.ControlPlanes)
-
-			for i := range plan.RemoveControlPlanes {
-				if err := talosClient.ValidateRemovalQuorum(ctx, firstHealthyCP, remainingCPs); err != nil {
-					app.Logger.Error("quorum safety check failed", zap.Int("removal", i+1), zap.Int("total", len(plan.RemoveControlPlanes)), zap.Error(err))
-					return fmt.Errorf("quorum safety check failed for removal %d/%d: %w", i+1, len(plan.RemoveControlPlanes), err)
-				}
-				remainingCPs--
-			}
-
-			app.Logger.Info("quorum safety check passed",
-				zap.Int("current_cps", len(deployed.ControlPlanes)),
-				zap.Int("removing", len(plan.RemoveControlPlanes)))
-		}
 
 		for _, vmid := range plan.RemoveControlPlanes {
 			if cfg.DryRun {
@@ -756,14 +753,7 @@ func (app *App) executePlan(
 			}
 
 			if nodeIP != nil {
-				var healthyEndpoint net.IP
-				for _, cp := range deployed.ControlPlanes {
-					if cp.VMID != vmid {
-						healthyEndpoint = cp.IP
-						break
-					}
-				}
-				_ = app.removeNodeFromCluster(ctx, k8sClient, talosClient, vmid, nodeIP, types.RoleControlPlane, healthyEndpoint, false)
+				_ = app.removeNodeFromCluster(ctx, k8sClient, app.removalAPI(talosClient), vmid, nodeIP, types.RoleControlPlane, etcdEndpoint, false)
 			}
 
 			stateMgr.RemoveNodeState(deployed, vmid, types.RoleControlPlane)

@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jdwlabs/infrastructure/bootstrap/internal/kubectl"
 	"github.com/jdwlabs/infrastructure/bootstrap/internal/logging"
 	"github.com/jdwlabs/infrastructure/bootstrap/internal/state"
 	"github.com/jdwlabs/infrastructure/bootstrap/internal/talos"
@@ -29,6 +30,7 @@ import (
 const (
 	cp0Address     = `proxmox_virtual_environment_vm.controlplane["cp-0"]`
 	cp1Address     = `proxmox_virtual_environment_vm.controlplane["cp-1"]`
+	cp2Address     = `proxmox_virtual_environment_vm.controlplane["cp-2"]`
 	worker0Address = `proxmox_virtual_environment_vm.worker["worker-0"]`
 	worker1Address = `proxmox_virtual_environment_vm.worker["worker-1"]`
 	devVMAddress   = `proxmox_virtual_environment_vm.dev_vm`
@@ -95,8 +97,9 @@ echo "talosctl $*" >> "$(dirname "$0")/calls"
 // fakeTalos answers for the Talos API and records what was done to nodes
 // alongside the other stand-ins' calls.
 type fakeTalos struct {
-	calls                                 string
-	quorumErr, memberErr, removeMemberErr error
+	calls                                  string
+	membersErr, memberErr, removeMemberErr error
+	members                                []talos.EtcdMember
 }
 
 func (f *fakeTalos) record(call string) {
@@ -108,9 +111,18 @@ func (f *fakeTalos) record(call string) {
 	_, _ = fmt.Fprintln(file, call)
 }
 
-func (f *fakeTalos) ValidateRemovalQuorum(context.Context, net.IP, int) error {
-	f.record("talos quorum-check")
-	return f.quorumErr
+func (f *fakeTalos) GetEtcdMembers(context.Context, net.IP) ([]talos.EtcdMember, error) {
+	f.record("talos etcd-members")
+	return f.members, f.membersErr
+}
+
+// etcdMembers is one member per address.
+func etcdMembers(ips ...string) []talos.EtcdMember {
+	members := make([]talos.EtcdMember, len(ips))
+	for i, ip := range ips {
+		members[i] = talos.EtcdMember{ID: uint64(i + 1), Hostname: ip}
+	}
+	return members
 }
 
 func (f *fakeTalos) GetEtcdMemberIDByIP(context.Context, net.IP, net.IP) (uint64, error) {
@@ -211,7 +223,8 @@ talos_worker_configuration = [
 
 	logger := zaptest.NewLogger(t)
 	console := &bytes.Buffer{}
-	talosAPI := &fakeTalos{calls: filepath.Join(bin, "calls")}
+	talosAPI := &fakeTalos{calls: filepath.Join(bin, "calls"),
+		members: etcdMembers("127.0.0.10", "127.0.0.11", "127.0.0.12")}
 	return &liveCluster{
 		talos: talosAPI,
 		app: &App{
@@ -248,7 +261,7 @@ func destroyPlanJSON(t *testing.T, addresses ...string) string {
 	return string(data)
 }
 
-var vmIDs = map[string]int{cp0Address: 200, cp1Address: 201, worker0Address: 300, worker1Address: 301}
+var vmIDs = map[string]int{cp0Address: 200, cp1Address: 201, cp2Address: 202, worker0Address: 300, worker1Address: 301}
 
 // stateShowJSON is what terraform show prints for a state holding the VMs.
 func stateShowJSON(t *testing.T, addresses ...string) string {
@@ -320,7 +333,7 @@ func (c *liveCluster) state(t *testing.T) string {
 func (c *liveCluster) requireUntouched(t *testing.T, stateBefore string) {
 	t.Helper()
 	for _, call := range c.calls(t) {
-		if call == "kubectl --context test cluster-info" || call == "talos quorum-check" {
+		if call == "kubectl --context test cluster-info" || call == "talos etcd-members" {
 			continue
 		}
 		if call == "" {
@@ -622,17 +635,29 @@ func TestRunUp_AcceptedPlanRemovesDepartingNodeBeforeApply(t *testing.T) {
 	assert.Equal(t, -1, firstCall(calls, "kubectl --context test drain cp-0"))
 }
 
-// dropControlPlane records a second control plane that the tfvars no longer
-// list, so `up` has a control plane to remove as well as a worker.
-func (c *liveCluster) dropControlPlane(t *testing.T) {
+// controlPlanes records the three control planes 200 to 202 and leaves only the
+// first keep of them in the tfvars.
+func (c *liveCluster) controlPlanes(t *testing.T, keep int) {
 	t.Helper()
 	var deployed types.ClusterState
 	require.NoError(t, json.Unmarshal([]byte(c.state(t)), &deployed))
-	deployed.ControlPlanes = append(deployed.ControlPlanes,
-		types.NodeState{VMID: 201, IP: net.ParseIP("127.0.0.11")})
-	data, err := json.Marshal(deployed)
+	deployed.ControlPlanes = []types.NodeState{
+		{VMID: 200, IP: net.ParseIP("127.0.0.10")},
+		{VMID: 201, IP: net.ParseIP("127.0.0.11")},
+		{VMID: 202, IP: net.ParseIP("127.0.0.12")},
+	}
+	c.record(t, deployed)
+
+	var blocks []string
+	for i := range keep {
+		blocks = append(blocks, fmt.Sprintf("{\n node_name = \"pve1\"\n vm_name = \"cp-%d\"\n vmid = %d\n cpu_cores = 4\n memory = 8192\n disk_size = 50\n }", i, 200+i))
+	}
+	tfvars, err := os.ReadFile(c.app.Cfg.TerraformTFVars)
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(c.stateFile, data, 0600))
+	_, workers, ok := strings.Cut(string(tfvars), "talos_worker_configuration")
+	require.True(t, ok)
+	content := "talos_control_configuration = [" + strings.Join(blocks, ",\n") + "]\ntalos_worker_configuration" + workers
+	require.NoError(t, os.WriteFile(c.app.Cfg.TerraformTFVars, []byte(content), 0644))
 }
 
 // requireNothingRemoved fails if any node was drained or reset, or terraform
@@ -655,7 +680,7 @@ func TestRunUp_FailedRemovalCheckStopsBeforeTheQuestion(t *testing.T) {
 	}{
 		{
 			name:    "quorum refused",
-			arrange: func(_ *testing.T, c *liveCluster) { c.talos.quorumErr = errors.New("would violate etcd quorum") },
+			arrange: func(_ *testing.T, c *liveCluster) { c.talos.members = etcdMembers("127.0.0.10", "127.0.0.12") },
 			wantErr: "would violate etcd quorum",
 		},
 		{
@@ -684,8 +709,8 @@ func TestRunUp_FailedRemovalCheckStopsBeforeTheQuestion(t *testing.T) {
 		for _, autoApprove := range []bool{false, true} {
 			t.Run(tt.name+map[bool]string{false: "", true: " auto-approve"}[autoApprove], func(t *testing.T) {
 				c := newLiveCluster(t)
-				c.planUp(t, cp1Address, worker1Address)
-				c.dropControlPlane(t)
+				c.planUp(t, cp2Address, worker1Address)
+				c.controlPlanes(t, 2)
 				tt.arrange(t, c)
 				c.app.Cfg.AutoApprove = autoApprove
 				answerPrompts(t, "y")
@@ -709,8 +734,8 @@ func TestRunUp_FailedEtcdRemovalStopsBeforeApply(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := newLiveCluster(t)
-			c.planUp(t, cp1Address, worker1Address)
-			c.dropControlPlane(t)
+			c.planUp(t, cp2Address, worker1Address)
+			c.controlPlanes(t, 2)
 			arrange(c.talos)
 
 			err := c.app.RunUp(context.Background(), false)
@@ -718,11 +743,11 @@ func TestRunUp_FailedEtcdRemovalStopsBeforeApply(t *testing.T) {
 			require.ErrorContains(t, err, "etcd is unreachable")
 			calls := c.calls(t)
 			assert.Equal(t, -1, firstCall(calls, "terraform apply"))
-			assert.Equal(t, -1, firstCall(calls, "talos reset 127.0.0.11"), "reset a current etcd member")
+			assert.Equal(t, -1, firstCall(calls, "talos reset 127.0.0.12"), "reset a current etcd member")
 
 			var after types.ClusterState
 			require.NoError(t, json.Unmarshal([]byte(c.state(t)), &after))
-			assert.Len(t, after.ControlPlanes, 2)
+			assert.Len(t, after.ControlPlanes, 3)
 			assert.Len(t, after.Workers, 1, "the worker removed first should be recorded as gone")
 		})
 	}
@@ -730,8 +755,8 @@ func TestRunUp_FailedEtcdRemovalStopsBeforeApply(t *testing.T) {
 
 func TestRunUp_NamesPlanAddressesAndDepartingNodesBeforeAsking(t *testing.T) {
 	c := newLiveCluster(t)
-	c.planUp(t, cp1Address, worker1Address)
-	c.dropControlPlane(t)
+	c.planUp(t, cp2Address, worker1Address)
+	c.controlPlanes(t, 2)
 	c.app.Cfg.AutoApprove = false
 	answerPrompts(t, "n")
 	before := c.state(t)
@@ -740,7 +765,7 @@ func TestRunUp_NamesPlanAddressesAndDepartingNodesBeforeAsking(t *testing.T) {
 
 	shown, _, asked := strings.Cut(c.console.String(), "Proceed with deployment")
 	require.True(t, asked, "never asked")
-	for _, want := range []string{cp1Address, worker1Address, "VMID 201 (127.0.0.11)", "VMID 301 (127.0.0.21)", "drained and reset"} {
+	for _, want := range []string{cp2Address, worker1Address, "VMID 202 (127.0.0.12)", "VMID 301 (127.0.0.21)", "drained and reset"} {
 		assert.Contains(t, shown, want)
 	}
 	c.requireUntouched(t, before)
@@ -1041,6 +1066,51 @@ func TestRunUp_TFVarsEditedDuringTheQuestionRemovesNothingMore(t *testing.T) {
 	calls := c.calls(t)
 	require.NotEqual(t, -1, firstCall(calls, "kubectl --context test drain worker-1"))
 	assert.Equal(t, -1, firstCall(calls, "kubectl --context test drain worker-0"))
+}
+
+func TestRunUp_ControlPlaneRemovalKeepsQuorum(t *testing.T) {
+	for keep, allowed := range map[int]bool{2: true, 1: false, 0: false} {
+		t.Run(fmt.Sprintf("3 to %d", keep), func(t *testing.T) {
+			c := newLiveCluster(t)
+			c.controlPlanes(t, keep)
+			c.planUp(t, []string{cp0Address, cp1Address, cp2Address}[keep:]...)
+			before := c.state(t)
+
+			err := c.app.RunUp(context.Background(), false)
+
+			if allowed {
+				require.ErrorContains(t, err, "configuration incomplete")
+				require.NotEqual(t, -1, firstCall(c.calls(t), "talos remove-etcd-member"))
+				return
+			}
+			require.ErrorContains(t, err, "quorum safety check failed")
+			c.requireNothingRemoved(t)
+			assert.Equal(t, before, c.state(t))
+		})
+	}
+}
+
+// Even members the record does not know of must not let the last recorded
+// control plane go.
+func TestCheckControlPlaneRemoval_NoneWouldRemain(t *testing.T) {
+	c := newLiveCluster(t)
+	c.talos.members = etcdMembers("127.0.0.10", "127.0.0.11", "127.0.0.12", "127.0.0.13", "127.0.0.14")
+
+	_, err := checkControlPlaneRemoval(context.Background(), c.talos,
+		[]types.NodeState{{VMID: 200, IP: net.ParseIP("127.0.0.10")}}, []types.VMID{200})
+
+	require.ErrorContains(t, err, "no recorded control plane would remain")
+}
+
+func TestRemoveNodeFromCluster_NoEndpointIsAnError(t *testing.T) {
+	c := newLiveCluster(t)
+	k8s := kubectl.NewClient(c.app.Logger)
+
+	err := c.app.removeNodeFromCluster(context.Background(), k8s, c.talos, 200,
+		net.ParseIP("127.0.0.10"), types.RoleControlPlane, nil, true)
+
+	require.ErrorContains(t, err, "no control plane left")
+	assert.Equal(t, -1, firstCall(c.calls(t), "talos reset"))
 }
 
 func TestVMsToStop(t *testing.T) {
