@@ -743,6 +743,9 @@ func (app *App) executePlan(
 				return fmt.Errorf("node removal interrupted at VMID %d, record unchanged for it: %w", vmid, err)
 			}
 			stateMgr.RemoveNodeState(deployed, vmid, types.RoleWorker)
+			if err := stateMgr.Save(ctx, deployed); err != nil {
+				return fmt.Errorf("save state after removing VMID %d: %w", vmid, err)
+			}
 		}
 	}
 
@@ -778,6 +781,9 @@ func (app *App) executePlan(
 				return fmt.Errorf("node removal interrupted at VMID %d, record unchanged for it: %w", vmid, err)
 			}
 			stateMgr.RemoveNodeState(deployed, vmid, types.RoleControlPlane)
+			if err := stateMgr.Save(ctx, deployed); err != nil {
+				return fmt.Errorf("save state after removing VMID %d: %w", vmid, err)
+			}
 		}
 	}
 
