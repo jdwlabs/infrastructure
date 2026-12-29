@@ -243,7 +243,7 @@ func (app *App) removeDepartingNodes(
 		}
 
 		if nodeIP != nil {
-			if err := app.removeNodeFromCluster(ctx, k8sClient, nodes, vmid, nodeIP, types.RoleWorker, nil, true); err != nil {
+			if err := app.removeNodeFromCluster(ctx, k8sClient, nodes, vmid, nodeIP, types.RoleWorker, nil); err != nil {
 				return err
 			}
 		}
@@ -272,7 +272,7 @@ func (app *App) removeDepartingNodes(
 		}
 
 		if nodeIP != nil {
-			if err := app.removeNodeFromCluster(ctx, k8sClient, nodes, vmid, nodeIP, types.RoleControlPlane, endpoint, true); err != nil {
+			if err := app.removeNodeFromCluster(ctx, k8sClient, nodes, vmid, nodeIP, types.RoleControlPlane, endpoint); err != nil {
 				return err
 			}
 		}
@@ -294,9 +294,8 @@ func (app *App) removeDepartingNodes(
 
 // removeNodeFromCluster handles the graceful removal of a single node: drain, etcd member
 // removal (for CPs), K8s node deletion, and Talos reset. Errors are logged as warnings
-// since the VM will be destroyed by terraform regardless. With requireEtcdRemoval a failed
-// etcd member removal is returned instead, because the caller is about to destroy the VM and
-// losing that of a current member can cost the cluster its quorum.
+// since the machine is leaving regardless, except a failed etcd member removal: resetting
+// or destroying a current member can cost the cluster its quorum.
 func (app *App) removeNodeFromCluster(
 	ctx context.Context,
 	k8sClient *kubectl.Client,
@@ -305,7 +304,6 @@ func (app *App) removeNodeFromCluster(
 	nodeIP net.IP,
 	role types.Role,
 	healthyEndpoint net.IP, // non-nil for CPs: another CP to query for etcd ops
-	requireEtcdRemoval bool,
 ) error {
 	nodeName, err := k8sClient.GetNodeNameByIP(ctx, nodeIP)
 	if err != nil {
@@ -321,19 +319,16 @@ func (app *App) removeNodeFromCluster(
 	}
 
 	// Remove from etcd before deleting from K8s (control planes only)
-	if role == types.RoleControlPlane && healthyEndpoint == nil && requireEtcdRemoval {
+	if role == types.RoleControlPlane && healthyEndpoint == nil {
 		return fmt.Errorf("no control plane left to remove the etcd member of VMID %d through", vmid)
 	}
-	if role == types.RoleControlPlane && healthyEndpoint != nil {
+	if role == types.RoleControlPlane {
 		memberID, err := talosClient.GetEtcdMemberIDByIP(ctx, healthyEndpoint, nodeIP)
 		if err == nil {
 			err = talosClient.RemoveEtcdMember(ctx, healthyEndpoint, memberID)
 		}
 		if err != nil {
-			if requireEtcdRemoval {
-				return fmt.Errorf("remove etcd member of VMID %d: %w", vmid, err)
-			}
-			app.Logger.Warn("failed to remove etcd member", zap.Int("vmid", int(vmid)), zap.Error(err))
+			return fmt.Errorf("remove etcd member of VMID %d: %w", vmid, err)
 		}
 	}
 
