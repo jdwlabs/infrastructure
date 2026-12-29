@@ -279,40 +279,29 @@ func TestValidateRemovalQuorum(t *testing.T) {
 	}
 }
 
-// TestGetEtcdMemberIDByIP tests member lookup logic
-func TestGetEtcdMemberIDByIP(t *testing.T) {
+func TestFindEtcdMember(t *testing.T) {
 	members := []EtcdMember{
-		{ID: 12345, Hostname: "192.168.1.201"},
-		{ID: 67890, Hostname: "192.168.1.202"},
+		{ID: 50, PeerURLs: []string{"https://192.168.1.50:2380"}},
+		{ID: 5, PeerURLs: []string{"https://192.168.1.5:2380"}},
+		{ID: 610, PeerURLs: []string{"https://[fd00::50]:2380"}},
+		{ID: 6, PeerURLs: []string{"https://[fd00:0:0:0:0:0:0:5]:2380"}},
+		{ID: 7, Hostname: "192.168.1.7"},
 	}
-
-	t.Run("find by hostname", func(t *testing.T) {
-		targetIP := net.ParseIP("192.168.1.201")
-		var foundID uint64
-
-		for _, m := range members {
-			if m.Hostname == targetIP.String() {
-				foundID = m.ID
-				break
-			}
-		}
-
-		assert.Equal(t, uint64(12345), foundID)
-	})
-
-	t.Run("not found", func(t *testing.T) {
-		targetIP := net.ParseIP("192.168.1.999")
-		found := false
-
-		for _, m := range members {
-			if m.Hostname == targetIP.String() {
-				found = true
-				break
-			}
-		}
-
-		assert.False(t, found)
-	})
+	for ip, want := range map[string]uint64{
+		"192.168.1.5":  5,
+		"192.168.1.50": 50,
+		"fd00::5":      6,
+		"fd00::50":     610,
+		"192.168.1.7":  7,
+		"192.168.1.51": 0,
+		"92.168.1.5":   0,
+	} {
+		t.Run(ip, func(t *testing.T) {
+			member, ok := FindEtcdMember(members, net.ParseIP(ip))
+			assert.Equal(t, want != 0, ok)
+			assert.Equal(t, want, member.ID)
+		})
+	}
 }
 
 // TestCheckReady_Scenarios tests readiness check behavior.
