@@ -728,8 +728,9 @@ func (app *App) executePlan(
 			}
 
 			if nodeIP != nil {
-				// Without requireEtcdRemoval the removal only warns.
-				_ = app.removeNodeFromCluster(ctx, k8sClient, app.removalAPI(talosClient), vmid, nodeIP, types.RoleWorker, nil, false)
+				if err := app.removeNodeFromCluster(ctx, k8sClient, app.removalAPI(talosClient), vmid, nodeIP, types.RoleWorker, nil); err != nil {
+					return err
+				}
 			}
 
 			if err := ctx.Err(); err != nil {
@@ -762,7 +763,9 @@ func (app *App) executePlan(
 			}
 
 			if nodeIP != nil {
-				_ = app.removeNodeFromCluster(ctx, k8sClient, app.removalAPI(talosClient), vmid, nodeIP, types.RoleControlPlane, etcdEndpoint, false)
+				if err := app.removeNodeFromCluster(ctx, k8sClient, app.removalAPI(talosClient), vmid, nodeIP, types.RoleControlPlane, etcdEndpoint); err != nil {
+					return err
+				}
 			}
 
 			if err := ctx.Err(); err != nil {

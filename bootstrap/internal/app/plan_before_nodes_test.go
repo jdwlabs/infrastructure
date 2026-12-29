@@ -1110,7 +1110,7 @@ func TestRemoveNodeFromCluster_NoEndpointIsAnError(t *testing.T) {
 	k8s := kubectl.NewClient(c.app.Logger)
 
 	err := c.app.removeNodeFromCluster(context.Background(), k8s, c.talos, 200,
-		net.ParseIP("127.0.0.10"), types.RoleControlPlane, nil, true)
+		net.ParseIP("127.0.0.10"), types.RoleControlPlane, nil)
 
 	require.ErrorContains(t, err, "no control plane left")
 	assert.Equal(t, -1, firstCall(c.calls(t), "talos reset"))
@@ -1233,6 +1233,49 @@ func TestRunUp_InterruptedDrainRecordsNoRemoval(t *testing.T) {
 	assert.Equal(t, -1, firstCall(calls, "talos reset"))
 	assert.Equal(t, -1, firstCall(calls, "kubectl --context test drain worker-1"))
 	assert.Equal(t, -1, firstCall(calls, "terraform apply"))
+}
+
+// reconcileRemoval runs the execution step of a reconcile that removes the
+// control planes in vmids from a cluster of three.
+func (c *liveCluster) reconcileRemoval(t *testing.T, ctx context.Context, vmids ...types.VMID) error {
+	t.Helper()
+	c.controlPlanes(t, 3)
+	mgr := state.NewManager(c.app.Cfg, c.app.Logger)
+	desired, err := mgr.LoadDesiredState(ctx)
+	require.NoError(t, err)
+	deployed, err := mgr.LoadDeployedState(ctx)
+	require.NoError(t, err)
+	k8s := kubectl.NewClient(c.app.Logger)
+	k8s.SetContext("test")
+	return c.app.executePlan(ctx, &types.ReconcilePlan{RemoveControlPlanes: vmids}, desired, deployed, nil,
+		mgr, nil, talos.NewClient(c.app.Cfg), k8s)
+}
+
+func TestReconcile_ControlPlaneRemovalStops(t *testing.T) {
+	tests := map[string]struct {
+		arrange func(f *fakeTalos)
+		remove  []types.VMID
+		wantErr string
+	}{
+		"no control plane would remain": {func(*fakeTalos) {}, []types.VMID{200, 201, 202}, "no recorded control plane"},
+		"majority lost":                 {func(*fakeTalos) {}, []types.VMID{201, 202}, "violate etcd quorum"},
+		"etcd removal fails": {func(f *fakeTalos) { f.removeMemberErr = errors.New("etcd is unreachable") },
+			[]types.VMID{202}, "etcd is unreachable"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			c := newLiveCluster(t)
+			tt.arrange(c.talos)
+
+			err := c.reconcileRemoval(t, context.Background(), tt.remove...)
+
+			require.ErrorContains(t, err, tt.wantErr)
+			assert.Equal(t, -1, firstCall(c.calls(t), "talos reset"))
+			var after types.ClusterState
+			require.NoError(t, json.Unmarshal([]byte(c.state(t)), &after))
+			assert.Len(t, after.ControlPlanes, 3)
+		})
+	}
 }
 
 func TestVMsToStop(t *testing.T) {
