@@ -172,16 +172,21 @@ func (app *App) checkDeletionsRecorded(deleted map[types.VMID]types.Role, deploy
 	recorded := func(vmid types.VMID, nodes []types.NodeState) bool {
 		return slices.ContainsFunc(nodes, func(n types.NodeState) bool { return n.VMID == vmid })
 	}
-	var unrecorded []types.VMID
+	var unrecorded, pending []types.VMID
 	for vmid, role := range deleted {
 		nodes := deployed.Workers
 		if role == types.RoleControlPlane {
 			nodes = deployed.ControlPlanes
 		}
-		if !recorded(vmid, nodes) {
+		switch {
+		case recorded(vmid, nodes):
+		case removedAwaitingDelete(deployed, vmid, role):
+			pending = append(pending, vmid)
+		default:
 			unrecorded = append(unrecorded, vmid)
 		}
 	}
+	app.printPendingDeletions(pending)
 	if len(unrecorded) == 0 {
 		return nil
 	}
@@ -195,6 +200,35 @@ func (app *App) checkDeletionsRecorded(deleted map[types.VMID]types.Role, deploy
 	app.Logger.Warn("destroying VMs the bootstrap record does not list, without drain or etcd removal",
 		zap.String("mismatch", mismatch))
 	return nil
+}
+
+// removedAwaitingDelete reports whether a VM belongs to a node that has already
+// left the cluster, as after a run that stopped before its VM was deleted. VMIDs
+// are reused, so only the latest removal counts, under its own role, and only
+// while no node in use has the VMID. Applying a config to the VMID again drops
+// the entry, so it cannot vouch for a later machine that may have joined.
+func removedAwaitingDelete(deployed *types.ClusterState, vmid types.VMID, role types.Role) bool {
+	// Without a completed bootstrap the entries are left from a torn down cluster.
+	if !deployed.BootstrapCompleted {
+		return false
+	}
+	inUse := func(n types.NodeState) bool { return n.VMID == vmid }
+	if slices.ContainsFunc(deployed.ControlPlanes, inUse) || slices.ContainsFunc(deployed.Workers, inUse) {
+		return false
+	}
+	for _, node := range slices.Backward(deployed.RemovedNodes) {
+		if node.VMID == vmid {
+			return node.Role == role
+		}
+	}
+	return false
+}
+
+func (app *App) printPendingDeletions(vmids []types.VMID) {
+	slices.Sort(vmids)
+	for _, vmid := range vmids {
+		_, _ = fmt.Fprintf(app.Session.Console, "VMID %d: already removed, VM still to delete\n", vmid)
+	}
 }
 
 // printDepartingNodes names the nodes a confirmed plan drains and resets.
@@ -474,6 +508,7 @@ func (app *App) RunDown(ctx context.Context, skipDrain, force bool) error {
 		strict:          true,
 		loss:            loss,
 		recorded:        recorded,
+		record:          deployed,
 		allowUnrecorded: app.Cfg.DestroyUnrecordedVMs,
 		clusterRecorded: deployed.BootstrapCompleted ||
 			len(deployed.ControlPlanes) > 0 || len(deployed.Workers) > 0,
