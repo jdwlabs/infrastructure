@@ -214,8 +214,19 @@ on the destroy itself.
 
 `talops down` and `talops up` both plan before they touch a node. If Terraform
 refuses the plan, or you decline it, no node is drained or reset. `up` removes
-only nodes whose VMs the plan deletes, lists them before asking, and stops if
-the etcd quorum, Talos or kubeconfig check fails. A talops built
+only nodes whose VMs the plan deletes and lists them before asking. It stops
+before asking if:
+
+- the etcd quorum, Talos or kubeconfig check fails, or the removal would leave
+  no recorded control plane
+- the plan deletes a control plane or worker VM that the bootstrap record does
+  not list. `--destroy-unrecorded-vms` applies it anyway, with no drain or etcd
+  removal for those VMs; `--auto-approve` does not imply it
+- a departing node has no address in the record
+- `--cluster` names another cluster than `cluster_name` in the tfvars
+
+A dead control plane can be removed while the others answer and keep quorum. A
+talops built
 before this ordering drains first: rebuild it before running either command. If
 an old one has left nodes cordoned, `kubectl uncordon` each.
 
