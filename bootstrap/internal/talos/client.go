@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -445,6 +446,7 @@ func isMaintenanceModeError(err error) bool {
 type EtcdMember struct {
 	ID        uint64
 	Hostname  string
+	PeerURLs  []string
 	IsHealthy bool
 }
 
@@ -470,6 +472,7 @@ func (c *Client) GetEtcdMembers(ctx context.Context, ip net.IP) ([]EtcdMember, e
 		members = append(members, EtcdMember{
 			ID:        member.Id,
 			Hostname:  member.Hostname,
+			PeerURLs:  member.PeerUrls,
 			IsHealthy: true, // Talos API only returns healthy members
 		})
 	}
@@ -574,39 +577,35 @@ func (c *Client) RemoveEtcdMember(ctx context.Context, endpoint net.IP, memberID
 	return nil
 }
 
-// GetEtcdMemberIDByIP finds the etcd member ID for a given node IP.
-// Connects to endpoint (a healthy peer) and searches for nodeIP in the member list.
-func (c *Client) GetEtcdMemberIDByIP(ctx context.Context, endpoint net.IP, nodeIP net.IP) (uint64, error) {
-	tc, err := c.getClient(ctx, endpoint, false)
-	if err != nil {
-		return 0, fmt.Errorf("failed to create talos client: %w", err)
-	}
-	defer func() { _ = tc.Close() }()
-
-	resp, err := tc.EtcdMemberList(ctx, &machine.EtcdMemberListRequest{})
-	if err != nil {
-		return 0, fmt.Errorf("failed to get etcd members: %w", err)
-	}
-
-	if len(resp.Messages) == 0 {
-		return 0, fmt.Errorf("no etcd members response")
-	}
-
-	nodeIPStr := nodeIP.String()
-	for _, member := range resp.Messages[0].Members {
-		// Match by hostname
-		if member.Hostname == nodeIPStr {
-			return member.Id, nil
+// FindEtcdMember returns the member at ip. Addresses are compared as addresses:
+// as text, one address can be the prefix of another.
+func FindEtcdMember(members []EtcdMember, ip net.IP) (EtcdMember, bool) {
+	for _, member := range members {
+		if ip.Equal(net.ParseIP(member.Hostname)) {
+			return member, true
 		}
-		// Match by peer URLs (e.g., "https://192.168.1.50:2300")
-		for _, peerURL := range member.PeerUrls {
-			if strings.Contains(peerURL, nodeIPStr) {
-				return member.Id, nil
+		for _, peerURL := range member.PeerURLs {
+			u, err := url.Parse(peerURL)
+			if err == nil && ip.Equal(net.ParseIP(u.Hostname())) {
+				return member, true
 			}
 		}
 	}
+	return EtcdMember{}, false
+}
 
-	return 0, fmt.Errorf("etcd member with IP %s not found", nodeIPStr)
+// GetEtcdMemberIDByIP finds the etcd member ID for a given node IP.
+// Connects to endpoint (a healthy peer) and searches for nodeIP in the member list.
+func (c *Client) GetEtcdMemberIDByIP(ctx context.Context, endpoint net.IP, nodeIP net.IP) (uint64, error) {
+	members, err := c.GetEtcdMembers(ctx, endpoint)
+	if err != nil {
+		return 0, err
+	}
+	member, ok := FindEtcdMember(members, nodeIP)
+	if !ok {
+		return 0, fmt.Errorf("etcd member with IP %s not found", nodeIP)
+	}
+	return member.ID, nil
 }
 
 func (c *Client) ResetNode(ctx context.Context, ip net.IP, graceful bool) error {
