@@ -479,6 +479,8 @@ that plan is accepted and confirmed. Use --dry-run to stop after the plan.`,
 		},
 	}
 
+	cmd.Flags().BoolVar(&a.Cfg.DestroyUnrecordedVMs, "destroy-unrecorded-vms", false,
+		"Destroy Talos VMs the bootstrap record does not list, such as a failed bootstrap's (not implied by --force or --auto-approve)")
 	cmd.Flags().BoolVar(&skipDrain, "skip-drain", false, "Skip kubectl drain before destroying")
 	cmd.Flags().BoolVar(&force, "force", false, "Skip the final confirmation and graceful VM stop (a refused plan still stops)")
 

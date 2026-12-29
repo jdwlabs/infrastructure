@@ -234,6 +234,9 @@ type Config struct {
 	LogDir           string `json:"log_dir"`
 	NoColor          bool   `json:"no_color"`
 
+	// DestroyUnrecordedVMs lets `down` destroy VMs the bootstrap record does not list.
+	DestroyUnrecordedVMs bool
+
 	// Infra management
 	TerraformDir string `json:"terraform_dir,omitempty"` // Directory containing .tf files
 	SkipBackup   bool   `json:"skip_backup,omitempty"`

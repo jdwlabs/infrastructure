@@ -390,6 +390,13 @@ func (app *App) RunDown(ctx context.Context, skipDrain, force bool) error {
 	if err != nil {
 		return fmt.Errorf("down: %w", err)
 	}
+	if err := app.requireTFVarsCluster(); err != nil {
+		return fmt.Errorf("down: %w", err)
+	}
+	var recorded []types.VMID
+	for _, node := range slices.Concat(deployed.ControlPlanes, deployed.Workers) {
+		recorded = append(recorded, node.VMID)
+	}
 	loss := fmt.Sprintf("This deletes cluster %q: its Talos VMs, etcd and every Longhorn volume on their disks.", app.Cfg.ClusterName)
 
 	if !app.Cfg.AutoApprove && !app.Cfg.DryRun {
@@ -413,11 +420,13 @@ func (app *App) RunDown(ctx context.Context, skipDrain, force bool) error {
 	}
 
 	opts := destroyOptions{
-		force:    force,
-		graceful: true,
-		targets:  talosNodeTargets,
-		strict:   true,
-		loss:     loss,
+		force:           force,
+		graceful:        true,
+		targets:         talosNodeTargets,
+		strict:          true,
+		loss:            loss,
+		recorded:        recorded,
+		allowUnrecorded: app.Cfg.DestroyUnrecordedVMs,
 		clusterRecorded: deployed.BootstrapCompleted ||
 			len(deployed.ControlPlanes) > 0 || len(deployed.Workers) > 0,
 	}
@@ -442,6 +451,21 @@ func (app *App) RunDown(ctx context.Context, skipDrain, force bool) error {
 	// and fail trying to reach a K8s API that doesn't exist yet.
 	app.resetBootstrapState(ctx)
 
+	return nil
+}
+
+// requireTFVarsCluster refuses a cluster name the tfvars do not agree with.
+// The destroy targets come from the tfvars and the backend whatever the name
+// says, so a different --cluster would only mislabel what gets destroyed.
+func (app *App) requireTFVarsCluster() error {
+	name, err := state.NewManager(app.Cfg, app.Logger).TFVarsClusterName()
+	if err != nil {
+		return err
+	}
+	if name != "" && name != app.Cfg.ClusterName {
+		return fmt.Errorf("cluster %q was asked for, but the tfvars describe cluster %q; nothing was changed",
+			app.Cfg.ClusterName, name)
+	}
 	return nil
 }
 

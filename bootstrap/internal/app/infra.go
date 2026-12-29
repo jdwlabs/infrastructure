@@ -265,6 +265,10 @@ type destroyOptions struct {
 	// clusterRecorded says the bootstrap record still describes a cluster. A state
 	// with nothing to destroy then contradicts it and is an error.
 	clusterRecorded bool
+	// recorded lists the VMIDs in the bootstrap record. A strict destroy
+	// refuses a state whose VMs differ from it, unless allowUnrecorded.
+	recorded        []types.VMID
+	allowUnrecorded bool
 	// loss tells the operator what goes with the resources, beyond their names.
 	loss string
 	// beforeDestroy runs once the plan is accepted and confirmed, before any VM
@@ -307,6 +311,36 @@ func deletedTalosVMs(plan *terraform.PlanOutput) map[types.VMID]bool {
 		}
 	}
 	return deleted
+}
+
+// checkRecordedVMs refuses to destroy VMs the bootstrap record does not
+// account for: the record is how a wrong or foreign state is told apart from
+// the cluster being torn down.
+func (app *App) checkRecordedVMs(ctx context.Context, runner *terraform.Runner, resources int, opts destroyOptions) error {
+	stateOutput, err := runner.ShowStateJSON(ctx)
+	if err != nil {
+		return fmt.Errorf("read the VMs in state: %w", err)
+	}
+	var inState []types.VMID
+	for _, vm := range vmsToStop(stateOutput, opts.targets) {
+		inState = append(inState, types.VMID(vm.id))
+	}
+	recorded := slices.Clone(opts.recorded)
+	slices.Sort(inState)
+	slices.Sort(recorded)
+	if len(inState) == resources && slices.Equal(inState, recorded) {
+		return nil
+	}
+
+	mismatch := fmt.Sprintf("terraform state holds %d Talos VM(s) with VMIDs %v, but the bootstrap record of cluster %q lists %v",
+		resources, inState, app.Cfg.ClusterName, recorded)
+	if !opts.allowUnrecorded {
+		return fmt.Errorf("%s: check that this is the right cluster and state. "+
+			"To destroy them anyway, such as the leftovers of a failed bootstrap, pass --destroy-unrecorded-vms", mismatch)
+	}
+	app.Logger.Warn("destroying VMs the bootstrap record does not account for; unrecorded nodes are not drained",
+		zap.String("mismatch", mismatch))
+	return nil
 }
 
 // printPreDestroyChecklist reminds the operator what a configured cluster needs
@@ -380,6 +414,12 @@ func (app *App) destroyInfra(ctx context.Context, tfDir string, opts destroyOpti
 		return !app.Cfg.DryRun, nil
 	}
 	app.Logger.Info("resources in state", zap.Int("count", len(resources)))
+
+	if opts.strict {
+		if err := app.checkRecordedVMs(ctx, runner, len(resources), opts); err != nil {
+			return false, err
+		}
+	}
 
 	// Backup
 	if !app.Cfg.SkipBackup {

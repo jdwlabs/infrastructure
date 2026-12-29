@@ -914,6 +914,17 @@ func parseHAProxyVMs(content string) []types.HAProxyVM {
 	return vms
 }
 
+// TFVarsClusterName returns the cluster_name set in the tfvars, or "" when the
+// file sets none.
+func (m *Manager) TFVarsClusterName() (string, error) {
+	data, err := os.ReadFile(m.config.TerraformTFVars)
+	if err != nil {
+		return "", fmt.Errorf("read terraform.tfvars: %w", err)
+	}
+	content := strings.TrimPrefix(string(data), "\xef\xbb\xbf")
+	return extractSimpleStringField(content, "cluster_name"), nil
+}
+
 // extractSimpleStringField extracts a top-level string assignment from HCL/tfvars content.
 // Matches patterns like: key = "value" (with optional leading whitespace)
 func extractSimpleStringField(content, key string) string {
