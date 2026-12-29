@@ -638,7 +638,7 @@ five Proxmox nodes without copying data — this is the key benefit over the per
 ```
 1. Plan with Terraform; stop if the plan is refused or cannot be read
 2. Detect VMIDs that left terraform.tfvars and whose VMs the plan deletes
-3. Read-only checks (Talos client, kubeconfig, etcd quorum); stop if any fails
+3. Read-only checks (record lists every deleted VM, Talos client, kubeconfig, etcd quorum); stop if any fails
 4. Show the plan and the nodes to be removed; stop if declined
 5. Cordon node (prevent new workloads)
 6. Drain node (move existing workloads)

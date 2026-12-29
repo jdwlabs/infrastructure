@@ -377,7 +377,8 @@ the cluster.
 
 Nodes that left the tfvars, and whose VMs the plan deletes, are listed before
 the question and are drained and reset after it. A failed etcd quorum, Talos or
-kubeconfig check, or a plan that cannot be read, stops the run before that.`,
+kubeconfig check, a plan that cannot be read, or one deleting VMs the bootstrap
+record does not list, stops the run before that.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer cancel()
