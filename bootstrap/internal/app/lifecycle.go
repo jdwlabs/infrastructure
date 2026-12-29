@@ -130,29 +130,32 @@ func (app *App) planDepartingNodes(ctx context.Context, infraPlan *terraform.Pla
 		k8sClient.SetAuditLogger(app.Session.AuditLog)
 	}
 
+	// Checked before any node is touched, so a refusal leaves workers in place too.
+	removal, err := checkControlPlaneRemoval(ctx, nodes, deployed.ControlPlanes, plan.RemoveControlPlanes)
+	if err != nil {
+		return nil, err
+	}
+
 	// Validate kubeconfig before kubectl calls
 	if len(deployed.ControlPlanes) > 0 {
 		kubeconfigMgr := talos.NewKubeconfigManager(talosClient, app.Logger)
 		if err := kubeconfigMgr.Verify(ctx, cfg.ClusterName); err != nil {
 			app.Logger.Warn("kubeconfig invalid, refreshing before removal",
 				zap.Error(err))
-			cpIP := deployed.ControlPlanes[0].IP
+			cpIP := removal.endpoint
+			if cpIP == nil {
+				cpIP = deployed.ControlPlanes[0].IP
+			}
 			if fetchErr := kubeconfigMgr.FetchAndMerge(ctx, cpIP, cfg.ClusterName, cfg.ControlPlaneEndpoint); fetchErr != nil {
 				return nil, fmt.Errorf("kubeconfig refresh for pre-infra removal: %w", fetchErr)
 			}
 		}
 	}
 
-	// Checked before any node is touched, so a refusal leaves workers in place too.
-	endpoint, err := checkControlPlaneRemoval(ctx, nodes, deployed.ControlPlanes, plan.RemoveControlPlanes)
-	if err != nil {
-		return nil, err
-	}
-
 	app.printDepartingNodes(deployed, plan)
 
 	return func(ctx context.Context) error {
-		return app.removeDepartingNodes(ctx, stateMgr, deployed, plan, k8sClient, nodes, endpoint)
+		return app.removeDepartingNodes(ctx, stateMgr, deployed, plan, k8sClient, nodes, removal)
 	}, nil
 }
 
@@ -215,7 +218,7 @@ func (app *App) removeDepartingNodes(
 	plan *types.ReconcilePlan,
 	k8sClient *kubectl.Client,
 	nodes removalTalos,
-	endpoint net.IP,
+	removal controlPlaneRemoval,
 ) error {
 	app.Logger.Info("pre-infra removal: nodes need graceful removal before terraform destroy",
 		zap.Int("workers", len(plan.RemoveWorkers)),
@@ -243,7 +246,7 @@ func (app *App) removeDepartingNodes(
 		}
 
 		if nodeIP != nil {
-			if err := app.removeNodeFromCluster(ctx, k8sClient, nodes, vmid, nodeIP, types.RoleWorker, nil); err != nil {
+			if err := app.removeNodeFromCluster(ctx, k8sClient, nodes, vmid, nodeIP, nil, false); err != nil {
 				return err
 			}
 		}
@@ -272,7 +275,7 @@ func (app *App) removeDepartingNodes(
 		}
 
 		if nodeIP != nil {
-			if err := app.removeNodeFromCluster(ctx, k8sClient, nodes, vmid, nodeIP, types.RoleControlPlane, endpoint); err != nil {
+			if err := app.removeNodeFromCluster(ctx, k8sClient, nodes, vmid, nodeIP, removal.endpoint, !removal.gone[vmid]); err != nil {
 				return err
 			}
 		}
@@ -302,8 +305,8 @@ func (app *App) removeNodeFromCluster(
 	talosClient removalTalos,
 	vmid types.VMID,
 	nodeIP net.IP,
-	role types.Role,
 	healthyEndpoint net.IP, // non-nil for CPs: another CP to query for etcd ops
+	etcdMember bool,
 ) error {
 	nodeName, err := k8sClient.GetNodeNameByIP(ctx, nodeIP)
 	if err != nil {
@@ -319,10 +322,10 @@ func (app *App) removeNodeFromCluster(
 	}
 
 	// Remove from etcd before deleting from K8s (control planes only)
-	if role == types.RoleControlPlane && healthyEndpoint == nil {
+	if etcdMember && healthyEndpoint == nil {
 		return fmt.Errorf("no control plane left to remove the etcd member of VMID %d through", vmid)
 	}
-	if role == types.RoleControlPlane {
+	if etcdMember {
 		memberID, err := talosClient.GetEtcdMemberIDByIP(ctx, healthyEndpoint, nodeIP)
 		if err == nil {
 			err = talosClient.RemoveEtcdMember(ctx, healthyEndpoint, memberID)

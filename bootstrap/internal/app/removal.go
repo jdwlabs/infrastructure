@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"slices"
@@ -27,43 +28,90 @@ func (app *App) removalAPI(client *talos.Client) removalTalos {
 	return client
 }
 
+// controlPlaneRemoval is what the departing control planes may be removed with.
+type controlPlaneRemoval struct {
+	// endpoint is a control plane that stays and answered.
+	endpoint net.IP
+	// gone holds the departing control planes that are no longer etcd members.
+	gone map[types.VMID]bool
+}
+
 // checkControlPlaneRemoval decides whether the departing control planes can all
-// leave, and returns a control plane that stays to carry out the etcd removals.
-// It only reads. The member list is read once, so each removal it approves is
-// subtracted here: the live list does not shrink until the work runs.
+// leave. It only reads. The member list is read once, so each removal it
+// approves is subtracted here: the live list does not shrink until the work
+// runs.
 func checkControlPlaneRemoval(
 	ctx context.Context,
 	nodes removalTalos,
 	recorded []types.NodeState,
 	departing []types.VMID,
-) (net.IP, error) {
+) (controlPlaneRemoval, error) {
+	var removal controlPlaneRemoval
 	if len(departing) == 0 {
-		return nil, nil
+		return removal, nil
+	}
+	refuse := func(format string, args ...any) (controlPlaneRemoval, error) {
+		return controlPlaneRemoval{}, fmt.Errorf("quorum safety check failed: "+format, args...)
 	}
 
-	var staying []types.NodeState
+	var staying, leaving []types.NodeState
 	for _, cp := range recorded {
-		if !slices.Contains(departing, cp.VMID) {
+		if slices.Contains(departing, cp.VMID) {
+			leaving = append(leaving, cp)
+		} else {
 			staying = append(staying, cp)
 		}
 	}
 	if len(staying) == 0 {
-		return nil, fmt.Errorf("quorum safety check failed: no recorded control plane would remain")
+		return refuse("no recorded control plane would remain")
 	}
 
-	endpoint := staying[0].IP
-	members, err := nodes.GetEtcdMembers(ctx, endpoint)
-	if err != nil {
-		return nil, fmt.Errorf("quorum safety check failed: etcd members: %w", err)
+	// Any of them may be the dead one, so ask until one answers.
+	var members []talos.EtcdMember
+	var failures []error
+	for _, cp := range staying {
+		list, err := nodes.GetEtcdMembers(ctx, cp.IP)
+		if err == nil {
+			removal.endpoint, members = cp.IP, list
+			break
+		}
+		failures = append(failures, fmt.Errorf("VMID %d: %w", cp.VMID, err))
+	}
+	if removal.endpoint == nil {
+		return refuse("no staying control plane gave the etcd members: %w", errors.Join(failures...))
 	}
 
-	healthy, count := len(members), len(recorded)
-	for i := range departing {
+	// A departing control plane missing from the list is only taken as removed
+	// when every member is one that stays. Otherwise it may be a member under
+	// an address the record no longer has.
+	unaccounted := slices.ContainsFunc(members, func(member talos.EtcdMember) bool {
+		return !slices.ContainsFunc(staying, func(cp types.NodeState) bool {
+			_, ok := talos.FindEtcdMember([]talos.EtcdMember{member}, cp.IP)
+			return ok
+		})
+	})
+	removal.gone = make(map[types.VMID]bool)
+	for _, cp := range leaving {
+		if slices.ContainsFunc(staying, func(other types.NodeState) bool { return other.IP.Equal(cp.IP) }) {
+			return refuse("VMID %d is recorded with the address of a control plane that stays", cp.VMID)
+		}
+		if _, ok := talos.FindEtcdMember(members, cp.IP); ok {
+			continue
+		}
+		if unaccounted {
+			return refuse("VMID %d is not among the etcd members by its recorded address, and not every member is accounted for", cp.VMID)
+		}
+		removal.gone[cp.VMID] = true
+	}
+
+	healthy, count := len(members), len(recorded)-len(removal.gone)
+	toRemove := len(departing) - len(removal.gone)
+	for i := range toRemove {
 		if err := talos.RemovalQuorum(healthy, count); err != nil {
-			return nil, fmt.Errorf("quorum safety check failed for removal %d/%d: %w", i+1, len(departing), err)
+			return refuse("removal %d/%d: %w", i+1, toRemove, err)
 		}
 		healthy--
 		count--
 	}
-	return endpoint, nil
+	return removal, nil
 }

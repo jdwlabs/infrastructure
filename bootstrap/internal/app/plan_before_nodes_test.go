@@ -100,6 +100,7 @@ type fakeTalos struct {
 	calls                                  string
 	membersErr, memberErr, removeMemberErr error
 	members                                []talos.EtcdMember
+	dead                                   string
 }
 
 func (f *fakeTalos) record(call string) {
@@ -111,8 +112,11 @@ func (f *fakeTalos) record(call string) {
 	_, _ = fmt.Fprintln(file, call)
 }
 
-func (f *fakeTalos) GetEtcdMembers(context.Context, net.IP) ([]talos.EtcdMember, error) {
+func (f *fakeTalos) GetEtcdMembers(_ context.Context, endpoint net.IP) ([]talos.EtcdMember, error) {
 	f.record("talos etcd-members")
+	if endpoint.String() == f.dead {
+		return nil, errors.New("connection refused")
+	}
 	return f.members, f.membersErr
 }
 
@@ -1110,7 +1114,7 @@ func TestRemoveNodeFromCluster_NoEndpointIsAnError(t *testing.T) {
 	k8s := kubectl.NewClient(c.app.Logger)
 
 	err := c.app.removeNodeFromCluster(context.Background(), k8s, c.talos, 200,
-		net.ParseIP("127.0.0.10"), types.RoleControlPlane, nil)
+		net.ParseIP("127.0.0.10"), nil, true)
 
 	require.ErrorContains(t, err, "no control plane left")
 	assert.Equal(t, -1, firstCall(c.calls(t), "talos reset"))
@@ -1276,6 +1280,58 @@ func TestReconcile_ControlPlaneRemovalStops(t *testing.T) {
 			assert.Len(t, after.ControlPlanes, 3)
 		})
 	}
+}
+
+// removeFirstControlPlane takes control plane 200, the first recorded, out of
+// the tfvars.
+func (c *liveCluster) removeFirstControlPlane(t *testing.T) {
+	t.Helper()
+	c.controlPlanes(t, 3)
+	tfvars, err := os.ReadFile(c.app.Cfg.TerraformTFVars)
+	require.NoError(t, err)
+	edited := strings.Replace(string(tfvars), "vmid = 200", "vmid = 203", 1)
+	require.NotEqual(t, string(tfvars), edited)
+	require.NoError(t, os.WriteFile(c.app.Cfg.TerraformTFVars, []byte(edited), 0644))
+	c.planUp(t, cp0Address)
+	c.talos.dead = "127.0.0.10"
+}
+
+func TestRunUp_RemovesDeadControlPlane(t *testing.T) {
+	for name, members := range map[string][]string{
+		"still a member":  {"127.0.0.10", "127.0.0.11", "127.0.0.12"},
+		"already removed": {"127.0.0.11", "127.0.0.12"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newLiveCluster(t)
+			c.removeFirstControlPlane(t)
+			c.talos.members = etcdMembers(members...)
+
+			err := c.app.RunUp(context.Background(), false)
+
+			require.ErrorContains(t, err, "configuration incomplete")
+			calls := c.calls(t)
+			require.NotEqual(t, -1, firstCall(calls, "terraform apply"))
+			assert.Equal(t, len(members) == 3, firstCall(calls, "talos remove-etcd-member") != -1)
+		})
+	}
+}
+
+func TestCheckControlPlaneRemoval_UnprovenAbsenceIsRefused(t *testing.T) {
+	recorded := []types.NodeState{
+		{VMID: 200, IP: net.ParseIP("127.0.0.10")},
+		{VMID: 201, IP: net.ParseIP("127.0.0.11")},
+		{VMID: 202, IP: net.ParseIP("127.0.0.12")},
+	}
+	c := newLiveCluster(t)
+	// 202 may well be the member now at .99.
+	c.talos.members = etcdMembers("127.0.0.10", "127.0.0.11", "127.0.0.99")
+
+	_, err := checkControlPlaneRemoval(context.Background(), c.talos, recorded, []types.VMID{202})
+	require.ErrorContains(t, err, "not every member is accounted for")
+
+	recorded[2].IP = recorded[1].IP
+	_, err = checkControlPlaneRemoval(context.Background(), c.talos, recorded, []types.VMID{202})
+	require.ErrorContains(t, err, "address of a control plane that stays")
 }
 
 func TestVMsToStop(t *testing.T) {
