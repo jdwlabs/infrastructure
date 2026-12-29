@@ -108,6 +108,10 @@ func (app *App) planDepartingNodes(ctx context.Context, infraPlan *terraform.Pla
 		return nil, nil
 	}
 
+	if err := requireAddresses(deployed, plan); err != nil {
+		return nil, err
+	}
+
 	// Initializing without a talosconfig generates new cluster secrets, which
 	// could never reach the running nodes.
 	talosconfig := filepath.Join(cfg.SecretsDir, "talosconfig")
@@ -633,6 +637,8 @@ func (app *App) drainAllNodes(ctx context.Context) error {
 	allNodes := append(deployed.Workers, deployed.ControlPlanes...)
 	for _, node := range allNodes {
 		if node.IP == nil {
+			app.Logger.Warn("no recorded address, not drained", zap.Int("vmid", int(node.VMID)))
+			failCount++
 			continue
 		}
 		nodeName, err := k8sClient.GetNodeNameByIP(ctx, node.IP)
