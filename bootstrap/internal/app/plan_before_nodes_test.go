@@ -1004,6 +1004,45 @@ func TestRunDown_ForceDoesNotKillASlowDestroy(t *testing.T) {
 	assert.False(t, after.BootstrapCompleted)
 }
 
+// onWrite runs act the first time trigger is written, which is how a test acts
+// while a question waits for its answer.
+type onWrite struct {
+	io.Writer
+	trigger string
+	act     func()
+}
+
+func (w *onWrite) Write(p []byte) (int, error) {
+	if w.act != nil && strings.Contains(string(p), w.trigger) {
+		w.act()
+		w.act = nil
+	}
+	return w.Writer.Write(p)
+}
+
+func TestRunUp_TFVarsEditedDuringTheQuestionRemovesNothingMore(t *testing.T) {
+	c := newLiveCluster(t)
+	c.planUp(t, worker1Address)
+	c.app.Cfg.AutoApprove = false
+	answerPrompts(t, "y")
+	edited := false
+	c.app.Session.Console = &onWrite{Writer: c.console, trigger: "Proceed with deployment", act: func() {
+		tfvars, err := os.ReadFile(c.app.Cfg.TerraformTFVars)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(c.app.Cfg.TerraformTFVars,
+			[]byte(strings.Replace(string(tfvars), "vmid      = 300", "vmid      = 399", 1)), 0644))
+		edited = true
+	}}
+
+	err := c.app.RunUp(context.Background(), false)
+	require.ErrorContains(t, err, "configuration incomplete")
+
+	require.True(t, edited)
+	calls := c.calls(t)
+	require.NotEqual(t, -1, firstCall(calls, "kubectl --context test drain worker-1"))
+	assert.Equal(t, -1, firstCall(calls, "kubectl --context test drain worker-0"))
+}
+
 func TestVMsToStop(t *testing.T) {
 	vm := func(address, node string, id float64) terraform.StateResource {
 		return terraform.StateResource{
