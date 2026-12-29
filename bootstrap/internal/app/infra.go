@@ -516,6 +516,10 @@ func (app *App) destroyInfra(ctx context.Context, tfDir string, opts destroyOpti
 		app.shutdownVMs(ctx, runner, opts.targets)
 	}
 
+	if opts.strict && !fileExists(planFile) {
+		return false, fmt.Errorf("the confirmed destroy plan is gone, nothing destroyed")
+	}
+
 	// Apply destroy
 	app.Logger.Info("destroying resources")
 	if _, statErr := os.Stat(planFile); statErr == nil {
@@ -524,7 +528,9 @@ func (app *App) destroyInfra(ctx context.Context, tfDir string, opts destroyOpti
 			applyArgs = append(applyArgs, "-refresh=false")
 		}
 		if err := runner.Apply(ctx, planFile, applyArgs...); err != nil {
-			if force {
+			// A direct destroy plans afresh and approves itself, past every
+			// check made on the confirmed plan.
+			if force && !opts.strict {
 				app.Logger.Warn("plan apply failed, trying direct destroy", zap.Error(err))
 				if err := runner.Destroy(ctx, tfOpts...); err != nil {
 					return false, fmt.Errorf("terraform destroy failed: %w", err)
@@ -533,7 +539,7 @@ func (app *App) destroyInfra(ctx context.Context, tfDir string, opts destroyOpti
 				return false, err
 			}
 		}
-	} else if force {
+	} else if force && !opts.strict {
 		if err := runner.Destroy(ctx, tfOpts...); err != nil {
 			return false, fmt.Errorf("terraform destroy failed: %w", err)
 		}

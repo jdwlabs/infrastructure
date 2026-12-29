@@ -67,6 +67,7 @@ show)
 version) echo '{"terraform_version":"1.17.3"}' ;;
 apply | destroy)
 	refuse_if_told
+	if [ "$1" = apply ] && [ -e "$here/apply-fails" ]; then echo "Error: Saved plan is stale" >&2; exit 1; fi
 	if [ -e "$here/state-after" ]; then cp "$here/state-after" "$here/state-list"; fi
 	if [ -e "$here/lose-state-after" ]; then : > "$here/state-unreadable"; fi
 	;;
@@ -969,6 +970,22 @@ func TestRunDown_UnsavedRecordResetIsAnError(t *testing.T) {
 
 	require.ErrorContains(t, err, "talops down --clear-record")
 	require.NotEqual(t, -1, firstCall(c.calls(t), "terraform apply"))
+}
+
+func TestRunDown_FailedApplyNeverFallsBackToAnUncheckedDestroy(t *testing.T) {
+	for _, force := range []bool{false, true} {
+		t.Run(map[bool]string{false: "plain", true: "force"}[force], func(t *testing.T) {
+			c := newLiveCluster(t)
+			c.set(t, "apply-fails", "")
+			before := c.state(t)
+
+			err := c.app.RunDown(context.Background(), true, force)
+
+			require.ErrorContains(t, err, "terraform apply")
+			assert.Equal(t, -1, firstCall(c.calls(t), "terraform destroy"))
+			assert.Equal(t, before, c.state(t))
+		})
+	}
 }
 
 func TestVMsToStop(t *testing.T) {
