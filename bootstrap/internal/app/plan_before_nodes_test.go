@@ -1192,6 +1192,49 @@ func TestRunUp_OtherClusterNameIsRefused(t *testing.T) {
 	}
 }
 
+// cancelDuring returns a context that is cancelled once a stand-in records call,
+// as Ctrl-C would while that command runs.
+func (c *liveCluster) cancelDuring(t *testing.T, call string) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	calls := filepath.Join(c.bin, "calls")
+	go func() {
+		for ctx.Err() == nil {
+			if data, err := os.ReadFile(calls); err == nil && strings.Contains(string(data), call) {
+				cancel()
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
+	t.Cleanup(cancel)
+	// The drain stays running until the cancel kills it.
+	kubectl := strings.Replace(fakeKubectl, "case \"$*\" in\n", "case \"$*\" in\n*\"drain worker-0\"*) exec sleep 20 ;;\n", 1)
+	require.NoError(t, os.WriteFile(filepath.Join(c.bin, "kubectl"), []byte(kubectl), 0755))
+	return ctx
+}
+
+func TestRunUp_InterruptedDrainRecordsNoRemoval(t *testing.T) {
+	c := newLiveCluster(t)
+	c.planUp(t, worker0Address, worker1Address)
+	tfvars, err := os.ReadFile(c.app.Cfg.TerraformTFVars)
+	require.NoError(t, err)
+	controlPlanes, _, ok := strings.Cut(string(tfvars), "talos_worker_configuration")
+	require.True(t, ok)
+	require.NoError(t, os.WriteFile(c.app.Cfg.TerraformTFVars,
+		[]byte(controlPlanes+"talos_worker_configuration = []\n"), 0644))
+	before := c.state(t)
+
+	err = c.app.RunUp(c.cancelDuring(t, "drain worker-0"), false)
+
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, before, c.state(t), "a node still running was recorded as removed")
+	calls := c.calls(t)
+	assert.Equal(t, -1, firstCall(calls, "talos reset"))
+	assert.Equal(t, -1, firstCall(calls, "kubectl --context test drain worker-1"))
+	assert.Equal(t, -1, firstCall(calls, "terraform apply"))
+}
+
 func TestVMsToStop(t *testing.T) {
 	vm := func(address, node string, id float64) terraform.StateResource {
 		return terraform.StateResource{

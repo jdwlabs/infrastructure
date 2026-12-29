@@ -711,6 +711,9 @@ func (app *App) executePlan(
 		audit("REMOVE-WORKERS", fmt.Sprintf("count=%d vmids=%v", len(plan.RemoveWorkers), plan.RemoveWorkers))
 
 		for _, vmid := range plan.RemoveWorkers {
+			if err := ctx.Err(); err != nil {
+				return fmt.Errorf("node removal interrupted: %w", err)
+			}
 			if cfg.DryRun {
 				app.Logger.Info("would remove worker", zap.Int("vmid", int(vmid)))
 				continue
@@ -729,6 +732,9 @@ func (app *App) executePlan(
 				_ = app.removeNodeFromCluster(ctx, k8sClient, app.removalAPI(talosClient), vmid, nodeIP, types.RoleWorker, nil, false)
 			}
 
+			if err := ctx.Err(); err != nil {
+				return fmt.Errorf("node removal interrupted at VMID %d, record unchanged for it: %w", vmid, err)
+			}
 			stateMgr.RemoveNodeState(deployed, vmid, types.RoleWorker)
 		}
 	}
@@ -739,6 +745,9 @@ func (app *App) executePlan(
 		audit("REMOVE-CPS", fmt.Sprintf("count=%d vmids=%v", len(plan.RemoveControlPlanes), plan.RemoveControlPlanes))
 
 		for _, vmid := range plan.RemoveControlPlanes {
+			if err := ctx.Err(); err != nil {
+				return fmt.Errorf("node removal interrupted: %w", err)
+			}
 			if cfg.DryRun {
 				app.Logger.Info("would remove control plane", zap.Int("vmid", int(vmid)))
 				continue
@@ -756,6 +765,9 @@ func (app *App) executePlan(
 				_ = app.removeNodeFromCluster(ctx, k8sClient, app.removalAPI(talosClient), vmid, nodeIP, types.RoleControlPlane, etcdEndpoint, false)
 			}
 
+			if err := ctx.Err(); err != nil {
+				return fmt.Errorf("node removal interrupted at VMID %d, record unchanged for it: %w", vmid, err)
+			}
 			stateMgr.RemoveNodeState(deployed, vmid, types.RoleControlPlane)
 		}
 	}
