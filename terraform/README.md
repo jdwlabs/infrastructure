@@ -199,7 +199,8 @@ node touched, if:
 - the plan reaches anything but those VMs
 - the VMIDs in the state differ from the bootstrap record, an empty record
   included. To destroy them anyway, such as the leftovers of a failed bootstrap,
-  pass `--destroy-unrecorded-vms`; `--force` and `--auto-approve` do not imply it
+  pass `--destroy-unrecorded-vms`; `--force` and `--auto-approve` do not imply it.
+  A node already removed whose VM still exists is not a difference (see below)
 - `--cluster` names another cluster than `cluster_name` in the tfvars
 - the state lists no Talos VM while the record still describes a cluster
 
@@ -224,6 +225,11 @@ before asking if:
   removal for those VMs; `--auto-approve` does not imply it
 - a departing node has no address in the record
 - `--cluster` names another cluster than `cluster_name` in the tfvars
+
+If a run stops after removing a node and before its VM is deleted, `up` and
+`down` accept that VM on the next run and report it as already removed. That
+needs a completed bootstrap and a removal recorded under the same role; applying
+a config to the VMID again discards the removal.
 
 A dead control plane can be removed while the others answer and keep quorum. A
 talops built

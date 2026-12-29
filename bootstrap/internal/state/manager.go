@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -652,6 +653,21 @@ func (m *Manager) RemoveNodeState(state *types.ClusterState, vmid types.VMID, ro
 		}
 		state.Workers = filtered
 	}
+}
+
+// ForgetRemoved drops the RemovedNodes entries of a VMID that is about to be
+// used again, and saves if there were any. Safe for concurrent use from
+// multiple goroutines.
+func (m *Manager) ForgetRemoved(ctx context.Context, state *types.ClusterState, vmid types.VMID) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	before := len(state.RemovedNodes)
+	state.RemovedNodes = slices.DeleteFunc(state.RemovedNodes, func(n types.NodeState) bool { return n.VMID == vmid })
+	if len(state.RemovedNodes) == before {
+		return nil
+	}
+	return m.Save(ctx, state)
 }
 
 func parseIP(s string) net.IP {

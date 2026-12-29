@@ -541,6 +541,12 @@ func (app *App) deployNode(
 		}
 	}
 
+	// The machine may take the config even when what follows fails, so its VMID
+	// stops counting as removed before it is sent.
+	if err := stateMgr.ForgetRemoved(ctx, deployed, vmid); err != nil {
+		return nil, fmt.Errorf("save state before configuring VMID %d: %w", vmid, err)
+	}
+
 	configPath := stateMgr.NodeConfigPath(vmid, role)
 	app.Logger.Info("applying config", zap.Int("vmid", int(vmid)), zap.String("role", string(role)))
 	if app.Session != nil && app.Session.AuditLog != nil {

@@ -74,6 +74,9 @@ func hasTerraformFiles(dir string) bool {
 // part way through and possibly still holding the state lock.
 var forceDestroyTimeout = 120 * time.Second
 
+// applyRetryDelay is the first pause between attempts at an apply.
+var applyRetryDelay = 5 * time.Second
+
 const controlPlaneResource = "proxmox_virtual_environment_vm.controlplane"
 
 // talosNodeTargets are the resources that make up the Talos cluster. The state
@@ -233,7 +236,7 @@ func (app *App) deployInfra(ctx context.Context, tfDir string, skipPlan bool, be
 
 	// Apply with retry
 	app.Logger.Info("applying changes")
-	if err := runner.ApplyWithRetry(ctx, planFile, 3, 5*time.Second); err != nil {
+	if err := runner.ApplyWithRetry(ctx, planFile, 3, applyRetryDelay); err != nil {
 		return false, err
 	}
 
@@ -272,6 +275,7 @@ type destroyOptions struct {
 	// recorded lists the VMIDs in the bootstrap record. A strict destroy
 	// refuses a state whose VMs differ from it, unless allowUnrecorded.
 	recorded        []types.VMID
+	record          *types.ClusterState
 	allowUnrecorded bool
 	// loss tells the operator what goes with the resources, beyond their names.
 	loss string
@@ -332,19 +336,30 @@ func (app *App) checkRecordedVMs(ctx context.Context, runner *terraform.Runner, 
 	if err != nil {
 		return fmt.Errorf("read the VMs in state: %w", err)
 	}
-	var inState []types.VMID
-	for _, vm := range vmsToStop(stateOutput, opts.targets) {
-		inState = append(inState, types.VMID(vm.id))
+	var inState, pending []types.VMID
+	for _, target := range opts.targets {
+		role := types.RoleWorker
+		if target == controlPlaneResource {
+			role = types.RoleControlPlane
+		}
+		for _, vm := range vmsToStop(stateOutput, []string{target}) {
+			if vmid := types.VMID(vm.id); removedAwaitingDelete(opts.record, vmid, role) {
+				pending = append(pending, vmid)
+			} else {
+				inState = append(inState, vmid)
+			}
+		}
 	}
+	app.printPendingDeletions(pending)
 	recorded := slices.Clone(opts.recorded)
 	slices.Sort(inState)
 	slices.Sort(recorded)
-	if len(inState) == resources && slices.Equal(inState, recorded) {
+	if len(inState)+len(pending) == resources && slices.Equal(inState, recorded) {
 		return nil
 	}
 
 	mismatch := fmt.Sprintf("terraform state holds %d Talos VM(s) with VMIDs %v, but the bootstrap record of cluster %q lists %v",
-		resources, inState, app.Cfg.ClusterName, recorded)
+		resources, slices.Sorted(slices.Values(slices.Concat(inState, pending))), app.Cfg.ClusterName, recorded)
 	if !opts.allowUnrecorded {
 		return fmt.Errorf("%s: check that this is the right cluster and state. "+
 			"To destroy them anyway, such as the leftovers of a failed bootstrap, pass --destroy-unrecorded-vms", mismatch)
