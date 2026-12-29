@@ -1334,6 +1334,29 @@ func TestCheckControlPlaneRemoval_UnprovenAbsenceIsRefused(t *testing.T) {
 	require.ErrorContains(t, err, "address of a control plane that stays")
 }
 
+func TestRunUp_DepartingNodeWithoutAddressIsRefused(t *testing.T) {
+	c := newLiveCluster(t)
+	var deployed types.ClusterState
+	require.NoError(t, json.Unmarshal([]byte(c.state(t)), &deployed))
+	deployed.Workers[1].IP = nil
+	c.record(t, deployed)
+	c.planUp(t, worker1Address)
+	before := c.state(t)
+
+	err := c.app.RunUp(context.Background(), false)
+
+	require.ErrorContains(t, err, "no address for VMID 301")
+	c.requireNothingRemoved(t)
+	assert.Equal(t, before, c.state(t))
+}
+
+func TestDrainAllNodes_NodeWithoutAddressCountsAsNotDrained(t *testing.T) {
+	c := newLiveCluster(t)
+	c.record(t, types.ClusterState{ClusterName: "test", Workers: []types.NodeState{{VMID: 300}}})
+
+	require.ErrorContains(t, c.app.drainAllNodes(context.Background()), "failed to drain")
+}
+
 func TestVMsToStop(t *testing.T) {
 	vm := func(address, node string, id float64) terraform.StateResource {
 		return terraform.StateResource{

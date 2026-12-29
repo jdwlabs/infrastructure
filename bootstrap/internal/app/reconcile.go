@@ -691,6 +691,12 @@ func (app *App) executePlan(
 		}
 	}
 
+	if !cfg.DryRun {
+		if err := requireAddresses(deployed, plan); err != nil {
+			return err
+		}
+	}
+
 	// Checked before any node is touched, so a refusal leaves workers in place too.
 	var removal controlPlaneRemoval
 	if len(plan.RemoveControlPlanes) > 0 && len(deployed.ControlPlanes) > 0 && !cfg.DryRun {

@@ -280,6 +280,9 @@ func TestValidateRemovalQuorum(t *testing.T) {
 }
 
 func TestFindEtcdMember(t *testing.T) {
+	_, found := FindEtcdMember([]EtcdMember{{ID: 1, Hostname: "cp-0"}}, nil)
+	assert.False(t, found, "no address matched a member")
+
 	members := []EtcdMember{
 		{ID: 50, PeerURLs: []string{"https://192.168.1.50:2380"}},
 		{ID: 5, PeerURLs: []string{"https://192.168.1.5:2380"}},

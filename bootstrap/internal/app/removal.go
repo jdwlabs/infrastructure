@@ -28,6 +28,23 @@ func (app *App) removalAPI(client *talos.Client) removalTalos {
 	return client
 }
 
+// requireAddresses refuses to remove a node the record has no address for. It
+// could not be drained, reset or found in etcd, only forgotten.
+func requireAddresses(deployed *types.ClusterState, plan *types.ReconcilePlan) error {
+	for _, group := range []struct {
+		departing []types.VMID
+		nodes     []types.NodeState
+	}{{plan.RemoveWorkers, deployed.Workers}, {plan.RemoveControlPlanes, deployed.ControlPlanes}} {
+		for _, node := range group.nodes {
+			if node.IP == nil && slices.Contains(group.departing, node.VMID) {
+				return fmt.Errorf("the bootstrap record has no address for VMID %d, so it cannot be removed from the cluster; "+
+					"add its address to the record", node.VMID)
+			}
+		}
+	}
+	return nil
+}
+
 // controlPlaneRemoval is what the departing control planes may be removed with.
 type controlPlaneRemoval struct {
 	// endpoint is a control plane that stays and answered.

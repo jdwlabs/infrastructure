@@ -580,6 +580,10 @@ func (c *Client) RemoveEtcdMember(ctx context.Context, endpoint net.IP, memberID
 // FindEtcdMember returns the member at ip. Addresses are compared as addresses:
 // as text, one address can be the prefix of another.
 func FindEtcdMember(members []EtcdMember, ip net.IP) (EtcdMember, bool) {
+	// A nil address equals the nil parsed from any name that is not an address.
+	if ip == nil {
+		return EtcdMember{}, false
+	}
 	for _, member := range members {
 		if ip.Equal(net.ParseIP(member.Hostname)) {
 			return member, true
