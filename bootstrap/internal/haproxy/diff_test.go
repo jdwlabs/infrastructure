@@ -95,3 +95,183 @@ func TestHashIsStableAcrossLineEndingRoundTrips(t *testing.T) {
 	assert.Equal(t, Hash("global\n    daemon\n"), Hash("global\r\n    daemon\r\n\r\n"))
 	assert.NotEqual(t, Hash("global\n"), Hash("defaults\n"))
 }
+
+func TestSplitLines(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want []string
+	}{
+		{name: "empty input", in: "", want: nil},
+		{name: "single line without trailing newline", in: "global", want: []string{"global"}},
+		{name: "no trailing newline", in: "a\nb", want: []string{"a", "b"}},
+		{name: "trailing newline", in: "a\nb\n", want: []string{"a", "b"}},
+		{name: "crlf line endings", in: "a\r\nb\r\n", want: []string{"a", "b"}},
+		{name: "blank line in the middle", in: "a\n\nb\n", want: []string{"a", "", "b"}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, splitLines(tc.in))
+		})
+	}
+}
+
+func TestDiffOps(t *testing.T) {
+	tests := []struct {
+		name string
+		from []string
+		to   []string
+		want []diffOp
+	}{
+		{
+			name: "empty inputs",
+			from: nil,
+			to:   nil,
+			want: nil,
+		},
+		{
+			name: "identical inputs",
+			from: []string{"a", "b"},
+			to:   []string{"a", "b"},
+			want: []diffOp{{opEqual, "a"}, {opEqual, "b"}},
+		},
+		{
+			name: "only additions",
+			from: nil,
+			to:   []string{"a", "b"},
+			want: []diffOp{{opInsert, "a"}, {opInsert, "b"}},
+		},
+		{
+			name: "only removals",
+			from: []string{"a", "b"},
+			to:   nil,
+			want: []diffOp{{opDelete, "a"}, {opDelete, "b"}},
+		},
+		{
+			name: "change in the middle",
+			from: []string{"a", "b", "c"},
+			to:   []string{"a", "x", "c"},
+			want: []diffOp{{opEqual, "a"}, {opDelete, "b"}, {opInsert, "x"}, {opEqual, "c"}},
+		},
+		{
+			name: "change on the first line",
+			from: []string{"a", "b", "c"},
+			to:   []string{"x", "b", "c"},
+			want: []diffOp{{opDelete, "a"}, {opInsert, "x"}, {opEqual, "b"}, {opEqual, "c"}},
+		},
+		{
+			name: "change on the last line",
+			from: []string{"a", "b", "c"},
+			to:   []string{"a", "b", "y"},
+			want: []diffOp{{opEqual, "a"}, {opEqual, "b"}, {opDelete, "c"}, {opInsert, "y"}},
+		},
+		{
+			name: "insertion in the middle",
+			from: []string{"a", "c"},
+			to:   []string{"a", "b", "c"},
+			want: []diffOp{{opEqual, "a"}, {opInsert, "b"}, {opEqual, "c"}},
+		},
+		{
+			name: "removal in the middle",
+			from: []string{"a", "b", "c"},
+			to:   []string{"a", "c"},
+			want: []diffOp{{opEqual, "a"}, {opDelete, "b"}, {opEqual, "c"}},
+		},
+		{
+			name: "every line replaced",
+			from: []string{"a", "b"},
+			to:   []string{"x", "y"},
+			want: []diffOp{{opDelete, "a"}, {opDelete, "b"}, {opInsert, "x"}, {opInsert, "y"}},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, diffOps(tc.from, tc.to))
+		})
+	}
+}
+
+func TestBuildHunk(t *testing.T) {
+	tests := []struct {
+		name  string
+		ops   []diffOp
+		start int
+		end   int
+		want  diffHunk
+	}{
+		{
+			name:  "whole script",
+			ops:   []diffOp{{opEqual, "a"}, {opDelete, "b"}, {opInsert, "x"}, {opEqual, "c"}},
+			start: 0,
+			end:   4,
+			want: diffHunk{
+				fromStart: 1, fromCount: 3,
+				toStart: 1, toCount: 3,
+				ops: []diffOp{{opEqual, "a"}, {opDelete, "b"}, {opInsert, "x"}, {opEqual, "c"}},
+			},
+		},
+		{
+			name:  "slice starting inside the script",
+			ops:   []diffOp{{opEqual, "a"}, {opDelete, "b"}, {opInsert, "x"}, {opEqual, "c"}},
+			start: 1,
+			end:   4,
+			want: diffHunk{
+				fromStart: 2, fromCount: 2,
+				toStart: 2, toCount: 2,
+				ops: []diffOp{{opDelete, "b"}, {opInsert, "x"}, {opEqual, "c"}},
+			},
+		},
+		{
+			name:  "prefix deletion advances only the from line",
+			ops:   []diffOp{{opDelete, "old"}, {opInsert, "new"}},
+			start: 1,
+			end:   2,
+			want: diffHunk{
+				fromStart: 2, fromCount: 0,
+				toStart: 1, toCount: 1,
+				ops: []diffOp{{opInsert, "new"}},
+			},
+		},
+		{
+			name:  "prefix insertion advances only the to line",
+			ops:   []diffOp{{opInsert, "new"}, {opDelete, "old"}},
+			start: 1,
+			end:   2,
+			want: diffHunk{
+				fromStart: 1, fromCount: 1,
+				toStart: 2, toCount: 0,
+				ops: []diffOp{{opDelete, "old"}},
+			},
+		},
+		{
+			name:  "only removals",
+			ops:   []diffOp{{opDelete, "a"}, {opDelete, "b"}},
+			start: 0,
+			end:   2,
+			want: diffHunk{
+				fromStart: 1, fromCount: 2,
+				toStart: 1, toCount: 0,
+				ops: []diffOp{{opDelete, "a"}, {opDelete, "b"}},
+			},
+		},
+		{
+			name:  "only additions",
+			ops:   []diffOp{{opInsert, "a"}, {opInsert, "b"}},
+			start: 0,
+			end:   2,
+			want: diffHunk{
+				fromStart: 1, fromCount: 0,
+				toStart: 1, toCount: 2,
+				ops: []diffOp{{opInsert, "a"}, {opInsert, "b"}},
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, buildHunk(tc.ops, tc.start, tc.end))
+		})
+	}
+}
