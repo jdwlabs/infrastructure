@@ -194,11 +194,28 @@ its `.tf` file, and it stops nothing done in Proxmox itself.
 targets only the control plane and worker VMs, so the guards above do not stop
 it. Destroying those VMs deletes etcd and the Longhorn volumes on the workers'
 disks. `talops down --dry-run` stops after the plan. `down` also stops, with no
-node touched, if the plan reaches anything but those VMs, or if the state lists
-none of them while the bootstrap record still describes a cluster.
+node touched, if:
+
+- the plan reaches anything but those VMs
+- the VMIDs in the state differ from the bootstrap record, an empty record
+  included. To destroy them anyway, such as the leftovers of a failed bootstrap,
+  pass `--destroy-unrecorded-vms`; `--force` and `--auto-approve` do not imply it
+- `--cluster` names another cluster than `cluster_name` in the tfvars
+- the state lists no Talos VM while the record still describes a cluster
+
+The last one is what a destroy that could not update the record leaves behind.
+Once the machines really are gone, `talops down --clear-record` clears the
+record and destroys nothing. Do that before `talops up`, which would otherwise
+take the new machines for already bootstrapped.
+
+`--force` skips the final confirmation and the graceful VM stop. It does not
+override a refusal, retry a failed apply with a fresh plan, or put a time limit
+on the destroy itself.
 
 `talops down` and `talops up` both plan before they touch a node. If Terraform
-refuses the plan, or you decline it, no node is drained or reset. A talops built
+refuses the plan, or you decline it, no node is drained or reset. `up` removes
+only nodes whose VMs the plan deletes, lists them before asking, and stops if
+the etcd quorum, Talos or kubeconfig check fails. A talops built
 before this ordering drains first: rebuild it before running either command. If
 an old one has left nodes cordoned, `kubectl uncordon` each.
 

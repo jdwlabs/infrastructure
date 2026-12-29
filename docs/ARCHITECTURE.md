@@ -89,7 +89,7 @@ This project provides a complete infrastructure-as-code solution for deploying a
 ```
 talops
 ├── up              # Full provisioning + bootstrap
-├── down            # Graceful shutdown + destroy
+├── down            # Plan, drain, destroy the Talos nodes (--clear-record, --destroy-unrecorded-vms)
 ├── bootstrap       # Initial cluster creation only
 ├── reconcile       # State reconciliation with safety
 │   └── --plan      # Preview changes
@@ -245,7 +245,7 @@ type ReconcilePlan struct {
 | 2           | 2        | 0        | ❌ Never        |
 | 1           | 1        | 0        | ❌ Never        |
 
-Control plane removal requires `--auto-approve` or interactive confirmation when quorum would be at risk.
+In `talops up`, a control plane removal that fails the quorum check stops the run before Terraform applies; neither `--auto-approve` nor a confirmation overrides it.
 
 **Worker Removal**: Automatic and safe - workers can be removed without cluster availability concerns.
 
@@ -636,15 +636,16 @@ five Proxmox nodes without copying data — this is the key benefit over the per
 ### 3. Scale In (Remove Workers)
 
 ```
-1. Plan with Terraform; stop here if the plan is refused or declined
-2. Detect worker VMIDs no longer in terraform.tfvars
-3. Cordon node (prevent new workloads)
-4. Drain node (move existing workloads)
-5. Remove from Kubernetes
-6. Remove from etcd (if CP)
-7. Destroy VM via Terraform
-8. Update HAProxy config
-9. Update state file
+1. Plan with Terraform; stop if the plan is refused or cannot be read
+2. Detect VMIDs that left terraform.tfvars and whose VMs the plan deletes
+3. Read-only checks (Talos client, kubeconfig, etcd quorum); stop if any fails
+4. Show the plan and the nodes to be removed; stop if declined
+5. Cordon node (prevent new workloads)
+6. Drain node (move existing workloads)
+7. Remove from etcd (if CP); stop before Terraform applies if that fails
+8. Remove from Kubernetes, reset the node, update the state file
+9. Destroy VM via Terraform
+10. Update HAProxy config
 ```
 
 ### 4. Control Plane Replacement (Safe Removal)
@@ -653,7 +654,7 @@ five Proxmox nodes without copying data — this is the key benefit over the per
 1. Detect CP VMID no longer in terraform.tfvars
 2. Check etcd quorum math
 3. If quorum would be at risk:
-   - Require --auto-approve OR interactive confirmation
+   - talops up stops before any node is touched
 4. Cordon and drain
 5. Remove etcd member
 6. Remove Kubernetes node
