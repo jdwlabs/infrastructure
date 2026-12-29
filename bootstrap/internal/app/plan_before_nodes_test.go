@@ -25,6 +25,7 @@ import (
 
 const (
 	cp0Address     = `proxmox_virtual_environment_vm.controlplane["cp-0"]`
+	cp1Address     = `proxmox_virtual_environment_vm.controlplane["cp-1"]`
 	worker0Address = `proxmox_virtual_environment_vm.worker["worker-0"]`
 	worker1Address = `proxmox_virtual_environment_vm.worker["worker-1"]`
 	devVMAddress   = `proxmox_virtual_environment_vm.dev_vm`
@@ -239,6 +240,35 @@ func destroyPlanJSON(t *testing.T, addresses ...string) string {
 	data, err := json.Marshal(plan)
 	require.NoError(t, err)
 	return string(data)
+}
+
+var vmIDs = map[string]int{cp0Address: 200, cp1Address: 201, worker0Address: 300, worker1Address: 301}
+
+// upPlanJSON is what terraform show prints for a deploy plan deleting addresses.
+func upPlanJSON(t *testing.T, addresses ...string) string {
+	t.Helper()
+	plan := terraform.PlanOutput{}
+	for _, address := range addresses {
+		resourceType, _, _ := strings.Cut(address, ".")
+		plan.ResourceChanges = append(plan.ResourceChanges, terraform.ResourceChange{
+			Address: address,
+			Type:    resourceType,
+			Change: terraform.Change{
+				Actions: []string{"delete"},
+				Before:  map[string]interface{}{"vm_id": vmIDs[address]},
+			},
+		})
+	}
+	data, err := json.Marshal(plan)
+	require.NoError(t, err)
+	return string(data)
+}
+
+// planUp makes the next deploy plan delete addresses.
+func (c *liveCluster) planUp(t *testing.T, addresses ...string) {
+	t.Helper()
+	c.set(t, "plan-exit", "2")
+	c.set(t, "plan.json", upPlanJSON(t, addresses...))
 }
 
 // set overwrites one of the files the fake terraform answers from.
@@ -547,7 +577,7 @@ func TestRunUp_DeclinedPlanLeavesNodesUntouched(t *testing.T) {
 
 func TestRunUp_AcceptedPlanRemovesDepartingNodeBeforeApply(t *testing.T) {
 	c := newLiveCluster(t)
-	c.set(t, "plan-exit", "2")
+	c.planUp(t, worker1Address)
 
 	// The config stops short of what reconcile needs, so the run ends right
 	// after the infrastructure step instead of looking for real machines.
@@ -629,7 +659,7 @@ func TestRunUp_FailedRemovalCheckStopsBeforeTheQuestion(t *testing.T) {
 		for _, autoApprove := range []bool{false, true} {
 			t.Run(tt.name+map[bool]string{false: "", true: " auto-approve"}[autoApprove], func(t *testing.T) {
 				c := newLiveCluster(t)
-				c.set(t, "plan-exit", "2")
+				c.planUp(t, cp1Address, worker1Address)
 				c.dropControlPlane(t)
 				tt.arrange(t, c)
 				c.app.Cfg.AutoApprove = autoApprove
@@ -654,7 +684,7 @@ func TestRunUp_FailedEtcdRemovalStopsBeforeApply(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := newLiveCluster(t)
-			c.set(t, "plan-exit", "2")
+			c.planUp(t, cp1Address, worker1Address)
 			c.dropControlPlane(t)
 			arrange(c.talos)
 
@@ -671,6 +701,51 @@ func TestRunUp_FailedEtcdRemovalStopsBeforeApply(t *testing.T) {
 			assert.Len(t, after.Workers, 1, "the worker removed first should be recorded as gone")
 		})
 	}
+}
+
+func TestRunUp_NamesPlanAddressesAndDepartingNodesBeforeAsking(t *testing.T) {
+	c := newLiveCluster(t)
+	c.planUp(t, cp1Address, worker1Address)
+	c.dropControlPlane(t)
+	c.app.Cfg.AutoApprove = false
+	answerPrompts(t, "n")
+	before := c.state(t)
+
+	require.NoError(t, c.app.RunUp(context.Background(), false))
+
+	shown, _, asked := strings.Cut(c.console.String(), "Proceed with deployment")
+	require.True(t, asked, "never asked")
+	for _, want := range []string{cp1Address, worker1Address, "VMID 201 (127.0.0.11)", "VMID 301 (127.0.0.21)", "drained and reset"} {
+		assert.Contains(t, shown, want)
+	}
+	c.requireUntouched(t, before)
+}
+
+func TestRunUp_KeepsNodeWhoseVMThePlanDoesNotDelete(t *testing.T) {
+	c := newLiveCluster(t)
+	c.planUp(t)
+
+	err := c.app.RunUp(context.Background(), false)
+	require.ErrorContains(t, err, "configuration incomplete")
+
+	calls := c.calls(t)
+	require.NotEqual(t, -1, firstCall(calls, "terraform apply"))
+	for _, call := range calls {
+		assert.NotContains(t, call, " drain ")
+		assert.NotContains(t, call, "talos reset")
+	}
+}
+
+func TestRunUp_UnreadablePlanStops(t *testing.T) {
+	c := newLiveCluster(t)
+	c.planUp(t, worker1Address)
+	c.set(t, "plan-unreadable", "")
+	before := c.state(t)
+
+	err := c.app.RunUp(context.Background(), false)
+
+	require.ErrorContains(t, err, "read plan")
+	c.requireUntouched(t, before)
 }
 
 func TestVMsToStop(t *testing.T) {

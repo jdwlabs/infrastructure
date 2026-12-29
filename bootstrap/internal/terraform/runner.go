@@ -258,6 +258,8 @@ type ResourceChange struct {
 // Change represents the change details for a resource
 type Change struct {
 	Actions []string `json:"actions"`
+	// Before holds the resource's attributes as they are now. Nil for a create.
+	Before map[string]interface{} `json:"before,omitempty"`
 }
 
 // StateOutput represents terraform show -json output for current state
