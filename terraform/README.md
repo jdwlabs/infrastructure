@@ -228,8 +228,9 @@ before asking if:
 
 If a run stops after removing a node and before its VM is deleted, `up` and
 `down` accept that VM on the next run and report it as already removed. That
-needs a completed bootstrap and a removal recorded under the same role; applying
-a config to the VMID again discards the removal.
+needs a completed bootstrap and a removal that this version of talops carried out
+and recorded under the same role; applying a config to the VMID again discards
+it.
 
 A dead control plane can be removed while the others answer and keep quorum. A
 talops built

@@ -49,6 +49,10 @@ type NodeState struct {
 	LastSeen     time.Time  `json:"last_seen"`
 	Role         Role       `json:"role,omitempty"`       // Stored for audit trail (self-describing history entries)
 	RemovedAt    *time.Time `json:"removed_at,omitempty"` // Set when node is removed from cluster
+	// LeftCluster marks a removal that talops carried out itself. Entries that
+	// only record a lost or torn down cluster don't have it: their nodes may
+	// still be running.
+	LeftCluster bool `json:"left_cluster,omitempty"`
 }
 
 // MarshalJSON customizes JSON serialization for NodeState

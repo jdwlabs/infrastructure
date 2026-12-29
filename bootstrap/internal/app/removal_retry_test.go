@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/jdwlabs/infrastructure/bootstrap/internal/kubectl"
 	"github.com/jdwlabs/infrastructure/bootstrap/internal/state"
 	"github.com/jdwlabs/infrastructure/bootstrap/internal/talos"
 	"github.com/jdwlabs/infrastructure/bootstrap/internal/types"
@@ -103,21 +104,30 @@ func TestRunDown_AfterRemovedNodeWhoseVMStillExists(t *testing.T) {
 var notPending = map[string]func(d *types.ClusterState){
 	"unknown VMID": func(*types.ClusterState) {},
 	"removed as a control plane": func(d *types.ClusterState) {
-		d.RemovedNodes = []types.NodeState{{VMID: 301, Role: types.RoleControlPlane}}
+		d.RemovedNodes = []types.NodeState{{VMID: 301, Role: types.RoleControlPlane, LeftCluster: true}}
 	},
 	"later removed as a control plane": func(d *types.ClusterState) {
 		d.RemovedNodes = []types.NodeState{
-			{VMID: 301, Role: types.RoleWorker},
-			{VMID: 301, Role: types.RoleControlPlane},
+			{VMID: 301, Role: types.RoleWorker, LeftCluster: true},
+			{VMID: 301, Role: types.RoleControlPlane, LeftCluster: true},
 		}
 	},
 	"in use as a control plane again": func(d *types.ClusterState) {
-		d.RemovedNodes = []types.NodeState{{VMID: 301, Role: types.RoleWorker}}
+		d.RemovedNodes = []types.NodeState{{VMID: 301, Role: types.RoleWorker, LeftCluster: true}}
 		d.ControlPlanes = append(d.ControlPlanes, types.NodeState{VMID: 301, IP: net.ParseIP("127.0.0.21")})
+	},
+	"listed by a bootstrap recovery": func(d *types.ClusterState) {
+		d.RemovedNodes = []types.NodeState{{VMID: 301, Role: types.RoleWorker}}
+	},
+	"removed, then listed by a bootstrap recovery": func(d *types.ClusterState) {
+		d.RemovedNodes = []types.NodeState{
+			{VMID: 301, Role: types.RoleWorker, LeftCluster: true},
+			{VMID: 301, Role: types.RoleWorker},
+		}
 	},
 	"bootstrap not completed": func(d *types.ClusterState) {
 		d.BootstrapCompleted = false
-		d.RemovedNodes = []types.NodeState{{VMID: 301, Role: types.RoleWorker}}
+		d.RemovedNodes = []types.NodeState{{VMID: 301, Role: types.RoleWorker, LeftCluster: true}}
 	},
 }
 
@@ -165,7 +175,7 @@ func TestRunDown_RemovedEntryThatDoesNotCoverTheVM(t *testing.T) {
 func TestDeployNode_ForgetsAnEarlierRemovalOfTheVMID(t *testing.T) {
 	c := newLiveCluster(t)
 	c.recordWithout301(t, func(d *types.ClusterState) {
-		d.RemovedNodes = []types.NodeState{{VMID: 301, Role: types.RoleWorker}, {VMID: 999, Role: types.RoleWorker}}
+		d.RemovedNodes = []types.NodeState{{VMID: 301, Role: types.RoleWorker, LeftCluster: true}, {VMID: 999, Role: types.RoleWorker, LeftCluster: true}}
 	})
 	mgr := state.NewManager(c.app.Cfg, c.app.Logger)
 	deployed, err := mgr.LoadDeployedState(context.Background())
@@ -209,5 +219,29 @@ func TestRunUp_QuorumHoldsAcrossARetry(t *testing.T) {
 			require.ErrorContains(t, err, "quorum safety check failed")
 			c.requireNothingRemoved(t)
 		})
+	}
+}
+
+func TestReconcile_FailedRecoveryKeepsTheRecord(t *testing.T) {
+	c := newLiveCluster(t)
+	before := c.state(t)
+	mgr := state.NewManager(c.app.Cfg, c.app.Logger)
+	desired, err := mgr.LoadDesiredState(context.Background())
+	require.NoError(t, err)
+	deployed, err := mgr.LoadDeployedState(context.Background())
+	require.NoError(t, err)
+	// A cancelled context stands for a control plane whose APIs don't answer.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	err = c.app.executePlan(ctx, &types.ReconcilePlan{}, desired, deployed,
+		map[types.VMID]*types.LiveNode{200: {VMID: 200, IP: net.ParseIP("127.0.0.10")}},
+		mgr, nil, talos.NewClient(c.app.Cfg), kubectl.NewClient(c.app.Logger))
+
+	require.ErrorContains(t, err, "bootstrap first CP: apply config")
+	assert.Equal(t, before, c.state(t))
+	require.Len(t, deployed.RemovedNodes, 3)
+	for _, node := range deployed.RemovedNodes {
+		assert.False(t, node.LeftCluster, "VMID %d never left", node.VMID)
 	}
 }

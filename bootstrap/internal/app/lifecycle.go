@@ -202,8 +202,8 @@ func (app *App) checkDeletionsRecorded(deleted map[types.VMID]types.Role, deploy
 	return nil
 }
 
-// removedAwaitingDelete reports whether a VM belongs to a node that has already
-// left the cluster, as after a run that stopped before its VM was deleted. VMIDs
+// removedAwaitingDelete reports whether a VM belongs to a node that talops took
+// out of the cluster, as after a run that stopped before its VM was deleted. VMIDs
 // are reused, so only the latest removal counts, under its own role, and only
 // while no node in use has the VMID. Applying a config to the VMID again drops
 // the entry, so it cannot vouch for a later machine that may have joined.
@@ -218,7 +218,7 @@ func removedAwaitingDelete(deployed *types.ClusterState, vmid types.VMID, role t
 	}
 	for _, node := range slices.Backward(deployed.RemovedNodes) {
 		if node.VMID == vmid {
-			return node.Role == role
+			return node.LeftCluster && node.Role == role
 		}
 	}
 	return false

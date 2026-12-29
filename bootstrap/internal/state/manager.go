@@ -618,7 +618,7 @@ func (m *Manager) SetNodeTemplateHash(state *types.ClusterState, vmid types.VMID
 	return false
 }
 
-// RemoveNodeState removes a node from the active cluster state and moves it
+// RemoveNodeState moves a node that has left the cluster from the active state
 // to the RemovedNodes audit trail. Safe for concurrent use from multiple goroutines.
 func (m *Manager) RemoveNodeState(state *types.ClusterState, vmid types.VMID, role types.Role) {
 	m.mu.Lock()
@@ -633,6 +633,7 @@ func (m *Manager) RemoveNodeState(state *types.ClusterState, vmid types.VMID, ro
 			if cp.VMID == vmid {
 				cp.Role = role
 				cp.RemovedAt = &now
+				cp.LeftCluster = true
 				state.RemovedNodes = append(state.RemovedNodes, cp)
 			} else {
 				filtered = append(filtered, cp)
@@ -646,6 +647,7 @@ func (m *Manager) RemoveNodeState(state *types.ClusterState, vmid types.VMID, ro
 			if w.VMID == vmid {
 				w.Role = role
 				w.RemovedAt = &now
+				w.LeftCluster = true
 				state.RemovedNodes = append(state.RemovedNodes, w)
 			} else {
 				filtered = append(filtered, w)
@@ -655,16 +657,20 @@ func (m *Manager) RemoveNodeState(state *types.ClusterState, vmid types.VMID, ro
 	}
 }
 
-// ForgetRemoved drops the RemovedNodes entries of a VMID that is about to be
-// used again, and saves if there were any. Safe for concurrent use from
+// ForgetRemoved drops the RemovedNodes entries that vouch for a VMID that is
+// about to be used again, and saves if there were any. Until bootstrap completes
+// no entry vouches for anything, and the record on disk may be the only one of a
+// cluster that still runs, so nothing is saved. Safe for concurrent use from
 // multiple goroutines.
 func (m *Manager) ForgetRemoved(ctx context.Context, state *types.ClusterState, vmid types.VMID) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	before := len(state.RemovedNodes)
-	state.RemovedNodes = slices.DeleteFunc(state.RemovedNodes, func(n types.NodeState) bool { return n.VMID == vmid })
-	if len(state.RemovedNodes) == before {
+	state.RemovedNodes = slices.DeleteFunc(state.RemovedNodes, func(n types.NodeState) bool {
+		return n.VMID == vmid && n.LeftCluster
+	})
+	if len(state.RemovedNodes) == before || !state.BootstrapCompleted {
 		return nil
 	}
 	return m.Save(ctx, state)
