@@ -69,8 +69,10 @@ func hasTerraformFiles(dir string) bool {
 	return false
 }
 
-// forceDestroyTimeout bounds each Terraform stretch of a forced destroy.
-const forceDestroyTimeout = 120 * time.Second
+// forceDestroyTimeout bounds the reading and planning of a forced destroy. It
+// never covers the destroy itself: an expired context kills Terraform outright,
+// part way through and possibly still holding the state lock.
+var forceDestroyTimeout = 120 * time.Second
 
 // talosNodeTargets are the resources that make up the Talos cluster. The state
 // also holds machines that outlive a cluster, so tearing one down names these.
@@ -379,7 +381,7 @@ func (app *App) destroyInfra(ctx context.Context, tfDir string, opts destroyOpti
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(callerCtx, forceDestroyTimeout)
 		defer cancel()
-		app.Logger.Warn("force mode: 120s timeout active")
+		app.Logger.Warn("force mode: planning times out", zap.Duration("after", forceDestroyTimeout))
 	}
 
 	runner := terraform.NewRunner(tfDir, app.Logger)
@@ -500,15 +502,11 @@ func (app *App) destroyInfra(ctx context.Context, tfDir string, opts destroyOpti
 		app.Logger.Info("auto-approving destruction")
 	}
 
+	// From here on only the caller cancels.
+	ctx = callerCtx
+
 	if opts.beforeDestroy != nil {
-		opts.beforeDestroy(callerCtx)
-		if force {
-			// The hook can outlast the first timeout, and expiring here would
-			// leave its work done and nothing destroyed.
-			var cancel context.CancelFunc
-			ctx, cancel = context.WithTimeout(callerCtx, forceDestroyTimeout)
-			defer cancel()
-		}
+		opts.beforeDestroy(ctx)
 	}
 
 	// Graceful VM shutdown

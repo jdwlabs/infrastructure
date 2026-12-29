@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jdwlabs/infrastructure/bootstrap/internal/logging"
 	"github.com/jdwlabs/infrastructure/bootstrap/internal/state"
@@ -67,6 +68,7 @@ show)
 version) echo '{"terraform_version":"1.17.3"}' ;;
 apply | destroy)
 	refuse_if_told
+	if [ -e "$here/apply-seconds" ]; then sleep "$(cat "$here/apply-seconds")"; fi
 	if [ "$1" = apply ] && [ -e "$here/apply-fails" ]; then echo "Error: Saved plan is stale" >&2; exit 1; fi
 	if [ -e "$here/state-after" ]; then cp "$here/state-after" "$here/state-list"; fi
 	if [ -e "$here/lose-state-after" ]; then : > "$here/state-unreadable"; fi
@@ -986,6 +988,20 @@ func TestRunDown_FailedApplyNeverFallsBackToAnUncheckedDestroy(t *testing.T) {
 			assert.Equal(t, before, c.state(t))
 		})
 	}
+}
+
+func TestRunDown_ForceDoesNotKillASlowDestroy(t *testing.T) {
+	saved := forceDestroyTimeout
+	forceDestroyTimeout = 2 * time.Second
+	t.Cleanup(func() { forceDestroyTimeout = saved })
+	c := newLiveCluster(t)
+	c.set(t, "apply-seconds", "3")
+
+	require.NoError(t, c.app.RunDown(context.Background(), true, true))
+
+	var after types.ClusterState
+	require.NoError(t, json.Unmarshal([]byte(c.state(t)), &after))
+	assert.False(t, after.BootstrapCompleted)
 }
 
 func TestVMsToStop(t *testing.T) {
