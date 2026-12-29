@@ -230,6 +230,10 @@ func (app *App) removeDepartingNodes(
 
 	// Remove workers
 	for _, vmid := range plan.RemoveWorkers {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("node removal interrupted: %w", err)
+		}
+
 		var nodeIP net.IP
 		for _, w := range deployed.Workers {
 			if w.VMID == vmid {
@@ -244,6 +248,10 @@ func (app *App) removeDepartingNodes(
 			}
 		}
 
+		// Calls cut short only warn, so the node may not have been removed.
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("node removal interrupted at VMID %d, record unchanged for it: %w", vmid, err)
+		}
 		stateMgr.RemoveNodeState(deployed, vmid, types.RoleWorker)
 		if err := stateMgr.Save(ctx, deployed); err != nil {
 			return fmt.Errorf("save state after removing VMID %d: %w", vmid, err)
@@ -251,6 +259,10 @@ func (app *App) removeDepartingNodes(
 	}
 
 	for _, vmid := range plan.RemoveControlPlanes {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("node removal interrupted: %w", err)
+		}
+
 		var nodeIP net.IP
 		for _, cp := range deployed.ControlPlanes {
 			if cp.VMID == vmid {
@@ -265,6 +277,10 @@ func (app *App) removeDepartingNodes(
 			}
 		}
 
+		// Calls cut short only warn, so the node may not have been removed.
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("node removal interrupted at VMID %d, record unchanged for it: %w", vmid, err)
+		}
 		stateMgr.RemoveNodeState(deployed, vmid, types.RoleControlPlane)
 		if err := stateMgr.Save(ctx, deployed); err != nil {
 			return fmt.Errorf("save state after removing VMID %d: %w", vmid, err)
@@ -298,6 +314,10 @@ func (app *App) removeNodeFromCluster(
 		if err := k8sClient.DrainNode(ctx, nodeName); err != nil {
 			app.Logger.Warn("failed to drain node", zap.String("node", nodeName), zap.Error(err))
 		}
+	}
+
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("removal of VMID %d interrupted: %w", vmid, err)
 	}
 
 	// Remove from etcd before deleting from K8s (control planes only)
