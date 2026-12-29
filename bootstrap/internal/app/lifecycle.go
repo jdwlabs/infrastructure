@@ -6,11 +6,13 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/jdwlabs/infrastructure/bootstrap/internal/kubectl"
 	"github.com/jdwlabs/infrastructure/bootstrap/internal/state"
 	"github.com/jdwlabs/infrastructure/bootstrap/internal/talos"
+	"github.com/jdwlabs/infrastructure/bootstrap/internal/terraform"
 	"github.com/jdwlabs/infrastructure/bootstrap/internal/types"
 	"go.uber.org/zap"
 )
@@ -56,7 +58,7 @@ type removalTalos interface {
 // still reachable, just before terraform destroys their VMs. The check only
 // reads; the work must follow a confirmed plan, because a node reset for a plan
 // that is then refused keeps running with no configuration.
-func (app *App) planDepartingNodes(ctx context.Context) (func(context.Context) error, error) {
+func (app *App) planDepartingNodes(ctx context.Context, infraPlan *terraform.PlanOutput) (func(context.Context) error, error) {
 	cfg := app.Cfg
 	stateMgr := state.NewManager(cfg, app.Logger)
 
@@ -86,6 +88,20 @@ func (app *App) planDepartingNodes(ctx context.Context) (func(context.Context) e
 	if err != nil {
 		return nil, fmt.Errorf("build removal plan: %w", err)
 	}
+
+	// A node is only reset when this apply takes its VM away. One that keeps its
+	// VM is left for reconcile, which asks about it separately.
+	deleted := deletedTalosVMs(infraPlan)
+	keepsVM := func(vmid types.VMID) bool {
+		if deleted[vmid] {
+			return false
+		}
+		app.Logger.Warn("node left the tfvars but this plan keeps its VM, not removing it here",
+			zap.Int("vmid", int(vmid)))
+		return true
+	}
+	plan.RemoveWorkers = slices.DeleteFunc(plan.RemoveWorkers, keepsVM)
+	plan.RemoveControlPlanes = slices.DeleteFunc(plan.RemoveControlPlanes, keepsVM)
 
 	if len(plan.RemoveWorkers) == 0 && len(plan.RemoveControlPlanes) == 0 {
 		return nil, nil
@@ -142,9 +158,27 @@ func (app *App) planDepartingNodes(ctx context.Context) (func(context.Context) e
 		}
 	}
 
+	app.printDepartingNodes(deployed, plan)
+
 	return func(ctx context.Context) error {
 		return app.removeDepartingNodes(ctx, stateMgr, deployed, plan, k8sClient, nodes)
 	}, nil
+}
+
+// printDepartingNodes names the nodes a confirmed plan drains and resets.
+func (app *App) printDepartingNodes(deployed *types.ClusterState, plan *types.ReconcilePlan) {
+	list := func(role types.Role, vmids []types.VMID, nodes []types.NodeState) {
+		for _, vmid := range vmids {
+			for _, node := range nodes {
+				if node.VMID == vmid {
+					_, _ = fmt.Fprintf(app.Session.Console, "  - %s VMID %d (%s)\n", role, vmid, node.IP)
+				}
+			}
+		}
+	}
+	_, _ = fmt.Fprintln(app.Session.Console, "\nThese nodes are drained and reset before their VMs are deleted:")
+	list(types.RoleControlPlane, plan.RemoveControlPlanes, deployed.ControlPlanes)
+	list(types.RoleWorker, plan.RemoveWorkers, deployed.Workers)
 }
 
 // removeDepartingNodes drains, deregisters and resets the nodes in plan,

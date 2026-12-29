@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -111,7 +112,7 @@ func (app *App) RunInfraDeploy(ctx context.Context, tfDir string, skipPlan bool)
 // asked about it. It must change nothing in the cluster. The work it returns, if
 // any, runs only once the plan is confirmed. An error from either stops the
 // deploy before anything is applied.
-type beforeApplyFunc func(context.Context) (func(context.Context) error, error)
+type beforeApplyFunc func(context.Context, *terraform.PlanOutput) (func(context.Context) error, error)
 
 // deployInfra plans and applies the infrastructure. It returns false with no
 // error only when the operator declined the plan.
@@ -184,18 +185,23 @@ func (app *App) deployInfra(ctx context.Context, tfDir string, skipPlan bool, be
 	}
 
 	// Show plan summary
-	if !skipPlan {
-		planOutput, err := runner.ShowJSON(ctx, planFile)
+	var planOutput *terraform.PlanOutput
+	if !skipPlan || beforeApply != nil {
+		planOutput, err = runner.ShowJSON(ctx, planFile)
 		if err != nil {
+			// The hook decides what happens to live nodes from the plan.
+			if beforeApply != nil {
+				return false, fmt.Errorf("read plan: %w", err)
+			}
 			app.Logger.Warn("could not parse plan JSON", zap.Error(err))
-		} else {
+		} else if !skipPlan {
 			app.displayInfraPlanSummary(app.Session.Console, planOutput)
 		}
 	}
 
 	var onConfirm func(context.Context) error
 	if beforeApply != nil {
-		if onConfirm, err = beforeApply(ctx); err != nil {
+		if onConfirm, err = beforeApply(ctx, planOutput); err != nil {
 			return false, err
 		}
 	}
@@ -286,6 +292,21 @@ func planEffects(plan *terraform.PlanOutput, targets []string) (deletions, outsi
 		}
 	}
 	return deletions, outside
+}
+
+// deletedTalosVMs returns the VMIDs of the Talos VMs a plan deletes, a
+// replacement included.
+func deletedTalosVMs(plan *terraform.PlanOutput) map[types.VMID]bool {
+	deleted := make(map[types.VMID]bool)
+	for _, rc := range plan.ResourceChanges {
+		if !inTargets(rc.Address, talosNodeTargets) || !slices.Contains(rc.Change.Actions, "delete") {
+			continue
+		}
+		if vmID, ok := rc.Change.Before["vm_id"].(float64); ok {
+			deleted[types.VMID(vmID)] = true
+		}
+	}
+	return deleted
 }
 
 // printPreDestroyChecklist reminds the operator what a configured cluster needs
@@ -879,7 +900,7 @@ func (app *App) displayInfraPlanSummary(w io.Writer, plan *terraform.PlanOutput)
 		box.Section("Details")
 		for _, rc := range summary.Changes {
 			action := strings.ToUpper(strings.Join(rc.Change.Actions, "/"))
-			box.Item(action, fmt.Sprintf("%s.%s", rc.Type, rc.Name))
+			box.Item(action, rc.Address)
 		}
 	}
 
