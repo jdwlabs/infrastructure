@@ -107,11 +107,15 @@ func (app *App) RunInfraDeploy(ctx context.Context, tfDir string, skipPlan bool)
 	return err
 }
 
-// deployInfra plans and applies the infrastructure. beforeApply, when set, runs
-// only once Terraform has accepted a plan with changes and the operator has
-// confirmed it, so a refused plan never reaches the live nodes. It returns false
-// with no error only when the operator declined the plan.
-func (app *App) deployInfra(ctx context.Context, tfDir string, skipPlan bool, beforeApply func(context.Context)) (bool, error) {
+// beforeApplyFunc vets a plan Terraform has accepted, before the operator is
+// asked about it. It must change nothing in the cluster. The work it returns, if
+// any, runs only once the plan is confirmed. An error from either stops the
+// deploy before anything is applied.
+type beforeApplyFunc func(context.Context) (func(context.Context) error, error)
+
+// deployInfra plans and applies the infrastructure. It returns false with no
+// error only when the operator declined the plan.
+func (app *App) deployInfra(ctx context.Context, tfDir string, skipPlan bool, beforeApply beforeApplyFunc) (bool, error) {
 	box := logging.NewBox(app.Session.Console, app.Cfg.NoColor)
 	box.Header("INFRASTRUCTURE DEPLOY")
 	box.Row("Directory", tfDir)
@@ -189,6 +193,13 @@ func (app *App) deployInfra(ctx context.Context, tfDir string, skipPlan bool, be
 		}
 	}
 
+	var onConfirm func(context.Context) error
+	if beforeApply != nil {
+		if onConfirm, err = beforeApply(ctx); err != nil {
+			return false, err
+		}
+	}
+
 	// Dry run exit
 	if app.Cfg.DryRun {
 		app.Logger.Info("dry run complete", zap.String("plan_file", planFile))
@@ -204,8 +215,10 @@ func (app *App) deployInfra(ctx context.Context, tfDir string, skipPlan bool, be
 		app.Logger.Info("auto-approving deployment")
 	}
 
-	if beforeApply != nil {
-		beforeApply(ctx)
+	if onConfirm != nil {
+		if err := onConfirm(ctx); err != nil {
+			return false, err
+		}
 	}
 
 	// Apply with retry

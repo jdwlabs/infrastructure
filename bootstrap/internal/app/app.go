@@ -26,6 +26,10 @@ type App struct {
 	Session *logging.RunSession
 	Version string
 
+	// removalTalos stands in for the Talos API when nodes are removed. Nil
+	// means the cluster's own client.
+	removalTalos removalTalos
+
 	// Vault manages the encrypted SOPS secret store. vaultActive is true when
 	// sops is available and the vault is in use (false = legacy plaintext mode).
 	// readOnlyCmd suppresses the post-run auto-seal for commands that do not
