@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/jdwlabs/infrastructure/bootstrap/internal/kubectl"
@@ -19,7 +21,7 @@ func (app *App) RunUp(ctx context.Context, skipInfra bool) error {
 		if err != nil {
 			return err
 		}
-		proceed, err := app.deployInfra(ctx, tfDir, false, app.removeDepartingNodes)
+		proceed, err := app.deployInfra(ctx, tfDir, false, app.planDepartingNodes)
 		if err != nil {
 			return fmt.Errorf("up: infrastructure deploy failed: %w", err)
 		}
@@ -31,7 +33,7 @@ func (app *App) RunUp(ctx context.Context, skipInfra bool) error {
 	}
 
 	// Full reconcile handles additions, bootstrap, config updates.
-	// Removals are no-ops for nodes RunPreInfraRemovals already cleaned from state.
+	// Removals are no-ops for nodes removeDepartingNodes already cleaned from state.
 	if err := app.RunReconcile(ctx); err != nil {
 		app.Logger.Error("up: bootstrap failed; infrastructure is up",
 			zap.String("hint", "run 'talops reconcile' to retry"))
@@ -40,76 +42,72 @@ func (app *App) RunUp(ctx context.Context, skipInfra bool) error {
 	return nil
 }
 
-// removeDepartingNodes takes nodes that left the desired state out of the cluster
-// while they are still reachable, just before terraform destroys their VMs. It
-// must follow an accepted plan: a node reset for a plan that is then refused
-// keeps running with no configuration.
-func (app *App) removeDepartingNodes(ctx context.Context) {
-	if err := app.RunPreInfraRemovals(ctx); err != nil {
-		app.Logger.Warn("pre-infra removal failed; continuing with infrastructure deploy",
-			zap.String("hint", "nodes may not have been gracefully drained"),
-			zap.Error(err))
-	}
+// removalTalos is the part of the Talos API that taking a node out of the
+// cluster needs.
+type removalTalos interface {
+	ValidateRemovalQuorum(ctx context.Context, endpoint net.IP, currentCPCount int) error
+	GetEtcdMemberIDByIP(ctx context.Context, endpoint, nodeIP net.IP) (uint64, error)
+	RemoveEtcdMember(ctx context.Context, endpoint net.IP, memberID uint64) error
+	ResetNode(ctx context.Context, ip net.IP, graceful bool) error
 }
 
-// RunPreInfraRemovals detects nodes pending removal (present in deployed state but absent
-// from desired state) and gracefully removes them from the cluster before terraform
-// destroys the underlying VMs. This ensures proper drain, etcd member removal, and K8s
-// node deletion while the nodes are still reachable.
-func (app *App) RunPreInfraRemovals(ctx context.Context) error {
+// planDepartingNodes checks that the nodes which left the desired state can be
+// taken out of the cluster, and returns the work that does it while they are
+// still reachable, just before terraform destroys their VMs. The check only
+// reads; the work must follow a confirmed plan, because a node reset for a plan
+// that is then refused keeps running with no configuration.
+func (app *App) planDepartingNodes(ctx context.Context) (func(context.Context) error, error) {
 	cfg := app.Cfg
 	stateMgr := state.NewManager(cfg, app.Logger)
 
 	if err := stateMgr.ResolveTFVarsPath(); err != nil {
-		return fmt.Errorf("resolve tfvars: %w", err)
+		return nil, fmt.Errorf("resolve tfvars: %w", err)
 	}
 	if err := stateMgr.LoadTerraformExtras(ctx); err != nil {
-		return fmt.Errorf("load terraform extras: %w", err)
+		return nil, fmt.Errorf("load terraform extras: %w", err)
 	}
 
 	desired, err := stateMgr.LoadDesiredState(ctx)
 	if err != nil {
-		return fmt.Errorf("load desired state: %w", err)
+		return nil, fmt.Errorf("load desired state: %w", err)
 	}
 
 	deployed, err := stateMgr.LoadDeployedState(ctx)
 	if err != nil {
-		return fmt.Errorf("load deployed state: %w", err)
+		return nil, fmt.Errorf("load deployed state: %w", err)
 	}
 
 	if !deployed.BootstrapCompleted {
-		return nil
+		return nil, nil
 	}
 
 	// Build plan with nil live map - we only need the removal diff
 	plan, err := stateMgr.BuildReconcilePlan(ctx, desired, deployed, nil)
 	if err != nil {
-		return fmt.Errorf("build removal plan: %w", err)
+		return nil, fmt.Errorf("build removal plan: %w", err)
 	}
 
 	if len(plan.RemoveWorkers) == 0 && len(plan.RemoveControlPlanes) == 0 {
-		return nil
+		return nil, nil
 	}
 
-	app.Logger.Info("pre-infra removal: nodes need graceful removal before terraform destroy",
-		zap.Int("workers", len(plan.RemoveWorkers)),
-		zap.Int("control_planes", len(plan.RemoveControlPlanes)))
-
-	audit := func(tag, msg string) {
-		if app.Session != nil && app.Session.AuditLog != nil {
-			app.Session.AuditLog.WriteEntry(tag, msg)
-		}
+	// Initializing without a talosconfig generates new cluster secrets, which
+	// could never reach the running nodes.
+	talosconfig := filepath.Join(cfg.SecretsDir, "talosconfig")
+	if _, err := os.Stat(talosconfig); err != nil {
+		return nil, fmt.Errorf("talosconfig of the running cluster: %w", err)
 	}
-	audit("PRE-INFRA-REMOVAL-START", fmt.Sprintf("remove_workers=%d remove_cps=%d", len(plan.RemoveWorkers), len(plan.RemoveControlPlanes)))
-
-	// Initialize clients needed for removal
 	talosClient := talos.NewClient(cfg)
 	talosClient.SetLogger(app.Logger)
 	if app.Session != nil && app.Session.AuditLog != nil {
 		talosClient.SetAuditLogger(app.Session.AuditLog)
 	}
 	if err := talosClient.Initialize(ctx); err != nil {
-		return fmt.Errorf("initialize talos client: %w", err)
+		return nil, fmt.Errorf("initialize talos client: %w", err)
+	}
+	var nodes removalTalos = talosClient
+	if app.removalTalos != nil {
+		nodes = app.removalTalos
 	}
 
 	k8sClient := kubectl.NewClient(app.Logger)
@@ -126,18 +124,52 @@ func (app *App) RunPreInfraRemovals(ctx context.Context) error {
 				zap.Error(err))
 			cpIP := deployed.ControlPlanes[0].IP
 			if fetchErr := kubeconfigMgr.FetchAndMerge(ctx, cpIP, cfg.ClusterName, cfg.ControlPlaneEndpoint); fetchErr != nil {
-				return fmt.Errorf("kubeconfig refresh for pre-infra removal: %w", fetchErr)
+				return nil, fmt.Errorf("kubeconfig refresh for pre-infra removal: %w", fetchErr)
 			}
 		}
 	}
 
+	// Checked before any node is touched, so a refusal leaves workers in place too.
+	if len(plan.RemoveControlPlanes) > 0 && len(deployed.ControlPlanes) > 0 {
+		firstHealthyCP := deployed.ControlPlanes[0].IP
+		remainingCPs := len(deployed.ControlPlanes)
+
+		for i := range plan.RemoveControlPlanes {
+			if err := nodes.ValidateRemovalQuorum(ctx, firstHealthyCP, remainingCPs); err != nil {
+				return nil, fmt.Errorf("quorum safety check failed for removal %d/%d: %w", i+1, len(plan.RemoveControlPlanes), err)
+			}
+			remainingCPs--
+		}
+	}
+
+	return func(ctx context.Context) error {
+		return app.removeDepartingNodes(ctx, stateMgr, deployed, plan, k8sClient, nodes)
+	}, nil
+}
+
+// removeDepartingNodes drains, deregisters and resets the nodes in plan,
+// recording each as it goes so a failure leaves the record accurate.
+func (app *App) removeDepartingNodes(
+	ctx context.Context,
+	stateMgr *state.Manager,
+	deployed *types.ClusterState,
+	plan *types.ReconcilePlan,
+	k8sClient *kubectl.Client,
+	nodes removalTalos,
+) error {
+	app.Logger.Info("pre-infra removal: nodes need graceful removal before terraform destroy",
+		zap.Int("workers", len(plan.RemoveWorkers)),
+		zap.Int("control_planes", len(plan.RemoveControlPlanes)))
+
+	audit := func(tag, msg string) {
+		if app.Session != nil && app.Session.AuditLog != nil {
+			app.Session.AuditLog.WriteEntry(tag, msg)
+		}
+	}
+	audit("PRE-INFRA-REMOVAL-START", fmt.Sprintf("remove_workers=%d remove_cps=%d", len(plan.RemoveWorkers), len(plan.RemoveControlPlanes)))
+
 	// Remove workers
 	for _, vmid := range plan.RemoveWorkers {
-		if cfg.DryRun {
-			app.Logger.Info("would remove worker (pre-infra)", zap.Int("vmid", int(vmid)))
-			continue
-		}
-
 		var nodeIP net.IP
 		for _, w := range deployed.Workers {
 			if w.VMID == vmid {
@@ -147,32 +179,18 @@ func (app *App) RunPreInfraRemovals(ctx context.Context) error {
 		}
 
 		if nodeIP != nil {
-			app.removeNodeFromCluster(ctx, k8sClient, talosClient, vmid, nodeIP, types.RoleWorker, nil)
+			if err := app.removeNodeFromCluster(ctx, k8sClient, nodes, vmid, nodeIP, types.RoleWorker, nil, true); err != nil {
+				return err
+			}
 		}
 
 		stateMgr.RemoveNodeState(deployed, vmid, types.RoleWorker)
-	}
-
-	// Remove control planes (with quorum check)
-	if len(plan.RemoveControlPlanes) > 0 && len(deployed.ControlPlanes) > 0 && !cfg.DryRun {
-		firstHealthyCP := deployed.ControlPlanes[0].IP
-		remainingCPs := len(deployed.ControlPlanes)
-
-		for i := range plan.RemoveControlPlanes {
-			if err := talosClient.ValidateRemovalQuorum(ctx, firstHealthyCP, remainingCPs); err != nil {
-				app.Logger.Error("quorum safety check failed", zap.Int("removal", i+1), zap.Error(err))
-				return fmt.Errorf("quorum safety check failed for removal %d/%d: %w", i+1, len(plan.RemoveControlPlanes), err)
-			}
-			remainingCPs--
+		if err := stateMgr.Save(ctx, deployed); err != nil {
+			return fmt.Errorf("save state after removing VMID %d: %w", vmid, err)
 		}
 	}
 
 	for _, vmid := range plan.RemoveControlPlanes {
-		if cfg.DryRun {
-			app.Logger.Info("would remove control plane (pre-infra)", zap.Int("vmid", int(vmid)))
-			continue
-		}
-
 		var nodeIP net.IP
 		for _, cp := range deployed.ControlPlanes {
 			if cp.VMID == vmid {
@@ -191,17 +209,14 @@ func (app *App) RunPreInfraRemovals(ctx context.Context) error {
 				}
 			}
 
-			app.removeNodeFromCluster(ctx, k8sClient, talosClient, vmid, nodeIP, types.RoleControlPlane, healthyEndpoint)
+			if err := app.removeNodeFromCluster(ctx, k8sClient, nodes, vmid, nodeIP, types.RoleControlPlane, healthyEndpoint, true); err != nil {
+				return err
+			}
 		}
 
 		stateMgr.RemoveNodeState(deployed, vmid, types.RoleControlPlane)
-	}
-
-	// Persist state so RunReconcile sees the removals already done
-	if !cfg.DryRun {
-		deployed.Timestamp = time.Now()
 		if err := stateMgr.Save(ctx, deployed); err != nil {
-			return fmt.Errorf("save state after pre-infra removals: %w", err)
+			return fmt.Errorf("save state after removing VMID %d: %w", vmid, err)
 		}
 	}
 
@@ -212,16 +227,19 @@ func (app *App) RunPreInfraRemovals(ctx context.Context) error {
 
 // removeNodeFromCluster handles the graceful removal of a single node: drain, etcd member
 // removal (for CPs), K8s node deletion, and Talos reset. Errors are logged as warnings
-// since the VM will be destroyed by terraform regardless.
+// since the VM will be destroyed by terraform regardless. With requireEtcdRemoval a failed
+// etcd member removal is returned instead, because the caller is about to destroy the VM and
+// losing that of a current member can cost the cluster its quorum.
 func (app *App) removeNodeFromCluster(
 	ctx context.Context,
 	k8sClient *kubectl.Client,
-	talosClient *talos.Client,
+	talosClient removalTalos,
 	vmid types.VMID,
 	nodeIP net.IP,
 	role types.Role,
 	healthyEndpoint net.IP, // non-nil for CPs: another CP to query for etcd ops
-) {
+	requireEtcdRemoval bool,
+) error {
 	nodeName, err := k8sClient.GetNodeNameByIP(ctx, nodeIP)
 	if err != nil {
 		app.Logger.Warn("failed to get node name", zap.Int("vmid", int(vmid)), zap.Error(err))
@@ -234,12 +252,14 @@ func (app *App) removeNodeFromCluster(
 	// Remove from etcd before deleting from K8s (control planes only)
 	if role == types.RoleControlPlane && healthyEndpoint != nil {
 		memberID, err := talosClient.GetEtcdMemberIDByIP(ctx, healthyEndpoint, nodeIP)
+		if err == nil {
+			err = talosClient.RemoveEtcdMember(ctx, healthyEndpoint, memberID)
+		}
 		if err != nil {
-			app.Logger.Warn("failed to get etcd member ID", zap.Int("vmid", int(vmid)), zap.Error(err))
-		} else {
-			if err := talosClient.RemoveEtcdMember(ctx, healthyEndpoint, memberID); err != nil {
-				app.Logger.Warn("failed to remove etcd member", zap.Int("vmid", int(vmid)), zap.Error(err))
+			if requireEtcdRemoval {
+				return fmt.Errorf("remove etcd member of VMID %d: %w", vmid, err)
 			}
+			app.Logger.Warn("failed to remove etcd member", zap.Int("vmid", int(vmid)), zap.Error(err))
 		}
 	}
 
@@ -255,6 +275,7 @@ func (app *App) removeNodeFromCluster(
 			app.Logger.Warn("forced reset also failed", zap.Int("vmid", int(vmid)), zap.Error(err))
 		}
 	}
+	return nil
 }
 
 // RunPruneNodes deletes NotReady K8s node objects that are not in the desired

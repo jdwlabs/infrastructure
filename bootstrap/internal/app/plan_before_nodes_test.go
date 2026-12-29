@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -84,6 +86,41 @@ const fakeTalosctl = `#!/bin/sh
 echo "talosctl $*" >> "$(dirname "$0")/calls"
 `
 
+// fakeTalos answers for the Talos API and records what was done to nodes
+// alongside the other stand-ins' calls.
+type fakeTalos struct {
+	calls                                 string
+	quorumErr, memberErr, removeMemberErr error
+}
+
+func (f *fakeTalos) record(call string) {
+	file, err := os.OpenFile(f.calls, os.O_APPEND|os.O_WRONLY, 0644)
+	if err != nil {
+		panic(err)
+	}
+	defer func() { _ = file.Close() }()
+	_, _ = fmt.Fprintln(file, call)
+}
+
+func (f *fakeTalos) ValidateRemovalQuorum(context.Context, net.IP, int) error {
+	f.record("talos quorum-check")
+	return f.quorumErr
+}
+
+func (f *fakeTalos) GetEtcdMemberIDByIP(context.Context, net.IP, net.IP) (uint64, error) {
+	return 1, f.memberErr
+}
+
+func (f *fakeTalos) RemoveEtcdMember(context.Context, net.IP, uint64) error {
+	f.record("talos remove-etcd-member")
+	return f.removeMemberErr
+}
+
+func (f *fakeTalos) ResetNode(_ context.Context, ip net.IP, _ bool) error {
+	f.record("talos reset " + ip.String())
+	return nil
+}
+
 // liveCluster is a bootstrapped cluster of one control plane and two workers,
 // with stand-ins for every binary that could reach it. worker-1 has left the
 // tfvars, so `up` wants to remove it.
@@ -92,6 +129,7 @@ type liveCluster struct {
 	console   *bytes.Buffer
 	bin       string
 	stateFile string
+	talos     *fakeTalos
 }
 
 func newLiveCluster(t *testing.T) *liveCluster {
@@ -166,7 +204,9 @@ talos_worker_configuration = [
 
 	logger := zaptest.NewLogger(t)
 	console := &bytes.Buffer{}
+	talosAPI := &fakeTalos{calls: filepath.Join(bin, "calls")}
 	return &liveCluster{
+		talos: talosAPI,
 		app: &App{
 			Cfg: &types.Config{
 				ClusterName:     "test",
@@ -176,8 +216,9 @@ talos_worker_configuration = [
 				AutoApprove:     true,
 				NoColor:         true,
 			},
-			Logger:  logger,
-			Session: &logging.RunSession{Logger: logger, Console: console, ConsoleFile: io.Discard},
+			removalTalos: talosAPI,
+			Logger:       logger,
+			Session:      &logging.RunSession{Logger: logger, Console: console, ConsoleFile: io.Discard},
 		},
 		console:   console,
 		bin:       bin,
@@ -220,13 +261,16 @@ func (c *liveCluster) state(t *testing.T) string {
 	return string(data)
 }
 
-// requireUntouched fails if anything but terraform's read-only commands ran, or
-// if the record of which nodes are deployed changed. Both removals and drains
-// ask kubectl for the node name before anything else, so no kubectl call means
-// neither started.
+// requireUntouched fails if anything but read-only commands ran, or if the
+// record of which nodes are deployed changed. Both removals and drains ask
+// kubectl for the node name before anything else, so no other kubectl call
+// means neither started.
 func (c *liveCluster) requireUntouched(t *testing.T, stateBefore string) {
 	t.Helper()
 	for _, call := range c.calls(t) {
+		if call == "kubectl --context test cluster-info" || call == "talos quorum-check" {
+			continue
+		}
 		fields := strings.Fields(call)
 		require.Equal(t, "terraform", fields[0], "node tooling ran: %s", call)
 		require.NotContains(t, []string{"apply", "destroy"}, fields[1], "terraform changed something: %s", call)
@@ -521,6 +565,112 @@ func TestRunUp_AcceptedPlanRemovesDepartingNodeBeforeApply(t *testing.T) {
 	assert.Less(t, drain, apply, "VM destroyed before its node was removed")
 	assert.Equal(t, -1, firstCall(calls, "kubectl --context test drain worker-0"))
 	assert.Equal(t, -1, firstCall(calls, "kubectl --context test drain cp-0"))
+}
+
+// dropControlPlane records a second control plane that the tfvars no longer
+// list, so `up` has a control plane to remove as well as a worker.
+func (c *liveCluster) dropControlPlane(t *testing.T) {
+	t.Helper()
+	var deployed types.ClusterState
+	require.NoError(t, json.Unmarshal([]byte(c.state(t)), &deployed))
+	deployed.ControlPlanes = append(deployed.ControlPlanes,
+		types.NodeState{VMID: 201, IP: net.ParseIP("127.0.0.11")})
+	data, err := json.Marshal(deployed)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(c.stateFile, data, 0600))
+}
+
+// requireNothingRemoved fails if any node was drained or reset, or terraform
+// changed something.
+func (c *liveCluster) requireNothingRemoved(t *testing.T) {
+	t.Helper()
+	for _, call := range c.calls(t) {
+		for _, forbidden := range []string{"terraform apply", "terraform destroy", "talos reset", "talos remove-etcd-member"} {
+			require.NotContains(t, call, forbidden)
+		}
+		require.NotContains(t, call, " drain ")
+	}
+}
+
+func TestRunUp_FailedRemovalCheckStopsBeforeTheQuestion(t *testing.T) {
+	tests := []struct {
+		name    string
+		arrange func(t *testing.T, c *liveCluster)
+		wantErr string
+	}{
+		{
+			name:    "quorum refused",
+			arrange: func(_ *testing.T, c *liveCluster) { c.talos.quorumErr = errors.New("would violate etcd quorum") },
+			wantErr: "would violate etcd quorum",
+		},
+		{
+			name: "no talosconfig",
+			arrange: func(t *testing.T, c *liveCluster) {
+				require.NoError(t, os.Remove(filepath.Join(c.app.Cfg.SecretsDir, "talosconfig")))
+			},
+			wantErr: "talosconfig",
+		},
+		{
+			name: "unreadable talosconfig",
+			arrange: func(t *testing.T, c *liveCluster) {
+				require.NoError(t, os.WriteFile(filepath.Join(c.app.Cfg.SecretsDir, "talosconfig"), []byte("{{"), 0600))
+			},
+			wantErr: "initialize talos client",
+		},
+		{
+			name: "no kubeconfig",
+			arrange: func(t *testing.T, c *liveCluster) {
+				require.NoError(t, os.WriteFile(filepath.Join(c.bin, "kubectl"), []byte("#!/bin/sh\nexit 1\n"), 0755))
+			},
+			wantErr: "kubeconfig refresh",
+		},
+	}
+	for _, tt := range tests {
+		for _, autoApprove := range []bool{false, true} {
+			t.Run(tt.name+map[bool]string{false: "", true: " auto-approve"}[autoApprove], func(t *testing.T) {
+				c := newLiveCluster(t)
+				c.set(t, "plan-exit", "2")
+				c.dropControlPlane(t)
+				tt.arrange(t, c)
+				c.app.Cfg.AutoApprove = autoApprove
+				answerPrompts(t, "y")
+				before := c.state(t)
+
+				err := c.app.RunUp(context.Background(), false)
+
+				require.ErrorContains(t, err, tt.wantErr)
+				assert.NotContains(t, c.console.String(), "Proceed with deployment", "asked about a plan that cannot run")
+				c.requireNothingRemoved(t)
+				assert.Equal(t, before, c.state(t))
+			})
+		}
+	}
+}
+
+func TestRunUp_FailedEtcdRemovalStopsBeforeApply(t *testing.T) {
+	for name, arrange := range map[string]func(*fakeTalos){
+		"member lookup": func(f *fakeTalos) { f.memberErr = errors.New("etcd is unreachable") },
+		"removal":       func(f *fakeTalos) { f.removeMemberErr = errors.New("etcd is unreachable") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newLiveCluster(t)
+			c.set(t, "plan-exit", "2")
+			c.dropControlPlane(t)
+			arrange(c.talos)
+
+			err := c.app.RunUp(context.Background(), false)
+
+			require.ErrorContains(t, err, "etcd is unreachable")
+			calls := c.calls(t)
+			assert.Equal(t, -1, firstCall(calls, "terraform apply"))
+			assert.Equal(t, -1, firstCall(calls, "talos reset 127.0.0.11"), "reset a current etcd member")
+
+			var after types.ClusterState
+			require.NoError(t, json.Unmarshal([]byte(c.state(t)), &after))
+			assert.Len(t, after.ControlPlanes, 2)
+			assert.Len(t, after.Workers, 1, "the worker removed first should be recorded as gone")
+		})
+	}
 }
 
 func TestVMsToStop(t *testing.T) {
