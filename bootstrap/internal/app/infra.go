@@ -74,10 +74,12 @@ func hasTerraformFiles(dir string) bool {
 // part way through and possibly still holding the state lock.
 var forceDestroyTimeout = 120 * time.Second
 
+const controlPlaneResource = "proxmox_virtual_environment_vm.controlplane"
+
 // talosNodeTargets are the resources that make up the Talos cluster. The state
 // also holds machines that outlive a cluster, so tearing one down names these.
 var talosNodeTargets = []string{
-	"proxmox_virtual_environment_vm.controlplane",
+	controlPlaneResource,
 	"proxmox_virtual_environment_vm.worker",
 }
 
@@ -300,19 +302,26 @@ func planEffects(plan *terraform.PlanOutput, targets []string) (deletions, outsi
 	return deletions, outside
 }
 
-// deletedTalosVMs returns the VMIDs of the Talos VMs a plan deletes, a
-// replacement included.
-func deletedTalosVMs(plan *terraform.PlanOutput) map[types.VMID]bool {
-	deleted := make(map[types.VMID]bool)
+// deletedTalosVMs returns the VMs a plan deletes, a replacement included, by
+// the role their resource address gives them. A VM whose VMID cannot be read
+// could not be checked against anything, so it is an error.
+func deletedTalosVMs(plan *terraform.PlanOutput) (map[types.VMID]types.Role, error) {
+	deleted := make(map[types.VMID]types.Role)
 	for _, rc := range plan.ResourceChanges {
 		if !inTargets(rc.Address, talosNodeTargets) || !slices.Contains(rc.Change.Actions, "delete") {
 			continue
 		}
-		if vmID, ok := rc.Change.Before["vm_id"].(float64); ok {
-			deleted[types.VMID(vmID)] = true
+		vmID, ok := rc.Change.Before["vm_id"].(float64)
+		if !ok || vmID == 0 {
+			return nil, fmt.Errorf("plan deletes %s but gives no VMID for it", rc.Address)
 		}
+		role := types.RoleWorker
+		if inTargets(rc.Address, []string{controlPlaneResource}) {
+			role = types.RoleControlPlane
+		}
+		deleted[types.VMID(vmID)] = role
 	}
-	return deleted
+	return deleted, nil
 }
 
 // checkRecordedVMs refuses to destroy VMs the bootstrap record does not

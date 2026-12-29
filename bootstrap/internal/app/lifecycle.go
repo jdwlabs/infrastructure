@@ -18,6 +18,9 @@ import (
 )
 
 func (app *App) RunUp(ctx context.Context, skipInfra bool) error {
+	if err := app.requireTFVarsCluster(); err != nil {
+		return fmt.Errorf("up: %w", err)
+	}
 	if !skipInfra {
 		tfDir, err := app.ResolveTerraformDir()
 		if err != nil {
@@ -70,6 +73,14 @@ func (app *App) planDepartingNodes(ctx context.Context, infraPlan *terraform.Pla
 		return nil, fmt.Errorf("load deployed state: %w", err)
 	}
 
+	deleted, err := deletedTalosVMs(infraPlan)
+	if err != nil {
+		return nil, err
+	}
+	if err := app.checkDeletionsRecorded(deleted, deployed); err != nil {
+		return nil, err
+	}
+
 	if !deployed.BootstrapCompleted {
 		return nil, nil
 	}
@@ -82,9 +93,8 @@ func (app *App) planDepartingNodes(ctx context.Context, infraPlan *terraform.Pla
 
 	// A node is only reset when this apply takes its VM away. One that keeps its
 	// VM is left for reconcile, which asks about it separately.
-	deleted := deletedTalosVMs(infraPlan)
 	keepsVM := func(vmid types.VMID) bool {
-		if deleted[vmid] {
+		if _, ok := deleted[vmid]; ok {
 			return false
 		}
 		app.Logger.Warn("node left the tfvars but this plan keeps its VM, not removing it here",
@@ -144,6 +154,40 @@ func (app *App) planDepartingNodes(ctx context.Context, infraPlan *terraform.Pla
 	return func(ctx context.Context) error {
 		return app.removeDepartingNodes(ctx, stateMgr, deployed, plan, k8sClient, nodes, endpoint)
 	}, nil
+}
+
+// checkDeletionsRecorded refuses a plan that deletes a Talos VM the bootstrap
+// record does not list under that role. Nothing else about such a VM can be
+// checked, and an empty or foreign record would otherwise pass every check.
+// Workers count too: their disks hold Longhorn replicas, and an unrecorded one
+// is destroyed undrained.
+func (app *App) checkDeletionsRecorded(deleted map[types.VMID]types.Role, deployed *types.ClusterState) error {
+	recorded := func(vmid types.VMID, nodes []types.NodeState) bool {
+		return slices.ContainsFunc(nodes, func(n types.NodeState) bool { return n.VMID == vmid })
+	}
+	var unrecorded []types.VMID
+	for vmid, role := range deleted {
+		nodes := deployed.Workers
+		if role == types.RoleControlPlane {
+			nodes = deployed.ControlPlanes
+		}
+		if !recorded(vmid, nodes) {
+			unrecorded = append(unrecorded, vmid)
+		}
+	}
+	if len(unrecorded) == 0 {
+		return nil
+	}
+	slices.Sort(unrecorded)
+	mismatch := fmt.Sprintf("plan deletes Talos VM(s) %v that the bootstrap record of cluster %q does not list",
+		unrecorded, app.Cfg.ClusterName)
+	if !app.Cfg.DestroyUnrecordedVMs {
+		return fmt.Errorf("%s: check that this is the right cluster and record. "+
+			"To destroy them anyway, pass --destroy-unrecorded-vms", mismatch)
+	}
+	app.Logger.Warn("destroying VMs the bootstrap record does not list, without drain or etcd removal",
+		zap.String("mismatch", mismatch))
+	return nil
 }
 
 // printDepartingNodes names the nodes a confirmed plan drains and resets.

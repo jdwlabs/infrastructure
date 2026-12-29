@@ -253,7 +253,10 @@ func destroyPlanJSON(t *testing.T, addresses ...string) string {
 	for _, address := range addresses {
 		plan.ResourceChanges = append(plan.ResourceChanges, terraform.ResourceChange{
 			Address: address,
-			Change:  terraform.Change{Actions: []string{"delete"}},
+			Change: terraform.Change{
+				Actions: []string{"delete"},
+				Before:  map[string]interface{}{"vm_id": vmIDs[address]},
+			},
 		})
 	}
 	data, err := json.Marshal(plan)
@@ -1111,6 +1114,82 @@ func TestRemoveNodeFromCluster_NoEndpointIsAnError(t *testing.T) {
 
 	require.ErrorContains(t, err, "no control plane left")
 	assert.Equal(t, -1, firstCall(c.calls(t), "talos reset"))
+}
+
+func TestRunUp_DeletingAnUnrecordedVMIsRefused(t *testing.T) {
+	for name, arrange := range unrecorded {
+		for _, autoApprove := range []bool{false, true} {
+			t.Run(name+map[bool]string{false: "", true: " auto-approve"}[autoApprove], func(t *testing.T) {
+				c := newLiveCluster(t)
+				arrange(t, c)
+				c.planUp(t, cp0Address, worker1Address)
+				c.app.Cfg.AutoApprove = autoApprove
+				answerPrompts(t, "y")
+
+				err := c.app.RunUp(context.Background(), false)
+
+				require.ErrorContains(t, err, "--destroy-unrecorded-vms")
+				assert.NotContains(t, c.console.String(), "Proceed with deployment")
+				c.requireNothingRemoved(t)
+			})
+		}
+	}
+}
+
+func TestRunUp_UnrecordedWorkerIsRefused(t *testing.T) {
+	c := newLiveCluster(t)
+	c.record(t, types.ClusterState{ClusterName: "test", BootstrapCompleted: true,
+		ControlPlanes: []types.NodeState{{VMID: 200, IP: net.ParseIP("127.0.0.10")}}})
+	c.planUp(t, worker1Address)
+
+	err := c.app.RunUp(context.Background(), false)
+
+	require.ErrorContains(t, err, "[301]")
+	c.requireNothingRemoved(t)
+}
+
+func TestRunUp_UnrecordedVMsOverride(t *testing.T) {
+	c := newLiveCluster(t)
+	require.NoError(t, os.Remove(c.stateFile))
+	c.planUp(t, worker1Address)
+	c.app.Cfg.DestroyUnrecordedVMs = true
+
+	err := c.app.RunUp(context.Background(), false)
+
+	require.ErrorContains(t, err, "configuration incomplete")
+	require.NotEqual(t, -1, firstCall(c.calls(t), "terraform apply"))
+}
+
+func TestRunUp_DeletionWithoutVMIDStops(t *testing.T) {
+	c := newLiveCluster(t)
+	c.set(t, "plan-exit", "2")
+	c.set(t, "plan.json", `{"resource_changes":[{"address":"proxmox_virtual_environment_vm.worker[\"worker-1\"]",`+
+		`"change":{"actions":["delete"]}}]}`)
+
+	err := c.app.RunUp(context.Background(), false)
+
+	require.ErrorContains(t, err, "no VMID")
+	c.requireNothingRemoved(t)
+}
+
+func TestRunUp_OtherClusterNameIsRefused(t *testing.T) {
+	for _, skipInfra := range []bool{false, true} {
+		t.Run(fmt.Sprintf("skip-infra=%v", skipInfra), func(t *testing.T) {
+			c := newLiveCluster(t)
+			tfvars, err := os.ReadFile(c.app.Cfg.TerraformTFVars)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(c.app.Cfg.TerraformTFVars,
+				append([]byte("cluster_name = \"test\"\n"), tfvars...), 0644))
+			c.app.Cfg.ClusterName = "scratch"
+			c.planUp(t, worker1Address)
+
+			err = c.app.RunUp(context.Background(), skipInfra)
+
+			require.ErrorContains(t, err, `the tfvars describe cluster "test"`)
+			c.requireNothingRemoved(t)
+			assert.Equal(t, -1, firstCall(c.calls(t), "terraform plan"))
+		})
+	}
 }
 
 func TestVMsToStop(t *testing.T) {
