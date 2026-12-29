@@ -101,6 +101,8 @@ type fakeTalos struct {
 	membersErr, memberErr, removeMemberErr error
 	members                                []talos.EtcdMember
 	dead                                   string
+	// removalsBeforeErr is how many removals succeed before removeMemberErr.
+	removalsBeforeErr int
 }
 
 func (f *fakeTalos) record(call string) {
@@ -135,6 +137,10 @@ func (f *fakeTalos) GetEtcdMemberIDByIP(context.Context, net.IP, net.IP) (uint64
 
 func (f *fakeTalos) RemoveEtcdMember(context.Context, net.IP, uint64) error {
 	f.record("talos remove-etcd-member")
+	if f.removalsBeforeErr > 0 {
+		f.removalsBeforeErr--
+		return nil
+	}
 	return f.removeMemberErr
 }
 
