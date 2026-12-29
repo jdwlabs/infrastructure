@@ -58,7 +58,7 @@ plan)
 	exit "$(cat "$here/plan-exit")"
 	;;
 show)
-	if [ -z "$3" ]; then echo '{}'; exit 0; fi
+	if [ -z "$3" ]; then cat "$here/state.json"; exit 0; fi
 	[ -e "$here/plan-unreadable" ] && exit 1
 	cat "$here/plan.json"
 	;;
@@ -154,6 +154,7 @@ func newLiveCluster(t *testing.T) *liveCluster {
 		cp0Address, worker0Address, worker1Address, devVMAddress, haproxyAddress,
 	}, "\n")+"\n", 0644)
 	write(filepath.Join(bin, "state-after"), devVMAddress+"\n"+haproxyAddress+"\n", 0644)
+	write(filepath.Join(bin, "state.json"), stateShowJSON(t, cp0Address, worker0Address, worker1Address), 0644)
 	write(filepath.Join(bin, "plan.json"), destroyPlanJSON(t, cp0Address, worker0Address, worker1Address), 0644)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
@@ -244,6 +245,22 @@ func destroyPlanJSON(t *testing.T, addresses ...string) string {
 
 var vmIDs = map[string]int{cp0Address: 200, cp1Address: 201, worker0Address: 300, worker1Address: 301}
 
+// stateShowJSON is what terraform show prints for a state holding the VMs.
+func stateShowJSON(t *testing.T, addresses ...string) string {
+	t.Helper()
+	root := &terraform.RootModule{}
+	for _, address := range addresses {
+		root.Resources = append(root.Resources, terraform.StateResource{
+			Address: address,
+			Type:    "proxmox_virtual_environment_vm",
+			Values:  map[string]interface{}{"vm_id": vmIDs[address], "node_name": "pve1"},
+		})
+	}
+	data, err := json.Marshal(terraform.StateOutput{Values: &terraform.StateValues{RootModule: root}})
+	require.NoError(t, err)
+	return string(data)
+}
+
 // upPlanJSON is what terraform show prints for a deploy plan deleting addresses.
 func upPlanJSON(t *testing.T, addresses ...string) string {
 	t.Helper()
@@ -299,6 +316,9 @@ func (c *liveCluster) requireUntouched(t *testing.T, stateBefore string) {
 	t.Helper()
 	for _, call := range c.calls(t) {
 		if call == "kubectl --context test cluster-info" || call == "talos quorum-check" {
+			continue
+		}
+		if call == "" {
 			continue
 		}
 		fields := strings.Fields(call)
@@ -746,6 +766,102 @@ func TestRunUp_UnreadablePlanStops(t *testing.T) {
 
 	require.ErrorContains(t, err, "read plan")
 	c.requireUntouched(t, before)
+}
+
+// record replaces the bootstrap record.
+func (c *liveCluster) record(t *testing.T, deployed types.ClusterState) {
+	t.Helper()
+	data, err := json.Marshal(deployed)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(c.stateFile, data, 0600))
+}
+
+var unrecorded = map[string]func(t *testing.T, c *liveCluster){
+	"no record file": func(t *testing.T, c *liveCluster) { require.NoError(t, os.Remove(c.stateFile)) },
+	"empty record": func(t *testing.T, c *liveCluster) {
+		c.record(t, types.ClusterState{ClusterName: "test"})
+	},
+	"failed bootstrap": func(t *testing.T, c *liveCluster) {
+		c.record(t, types.ClusterState{ClusterName: "test",
+			ControlPlanes: []types.NodeState{{VMID: 200, IP: net.ParseIP("127.0.0.10")}}})
+	},
+	"other VMIDs": func(t *testing.T, c *liveCluster) {
+		c.record(t, types.ClusterState{ClusterName: "test", BootstrapCompleted: true,
+			ControlPlanes: []types.NodeState{{VMID: 900}},
+			Workers:       []types.NodeState{{VMID: 901}, {VMID: 902}}})
+	},
+}
+
+func TestRunDown_StateNotMatchingRecordLeavesNodesUntouched(t *testing.T) {
+	for name, arrange := range unrecorded {
+		for _, force := range []bool{false, true} {
+			t.Run(name+map[bool]string{false: "", true: " force"}[force], func(t *testing.T) {
+				c := newLiveCluster(t)
+				arrange(t, c)
+				before, _ := os.ReadFile(c.stateFile)
+
+				err := c.app.RunDown(context.Background(), false, force)
+
+				require.ErrorContains(t, err, "--destroy-unrecorded-vms")
+				for _, call := range c.calls(t) {
+					assert.NotContains(t, call, "terraform apply")
+					assert.NotContains(t, call, "terraform destroy")
+					assert.NotContains(t, call, "kubectl")
+				}
+				after, _ := os.ReadFile(c.stateFile)
+				assert.Equal(t, string(before), string(after))
+			})
+		}
+	}
+}
+
+func TestRunDown_UnrecordedVMsOverride(t *testing.T) {
+	for name, arrange := range unrecorded {
+		t.Run(name, func(t *testing.T) {
+			c := newLiveCluster(t)
+			arrange(t, c)
+			c.app.Cfg.DestroyUnrecordedVMs = true
+
+			require.NoError(t, c.app.RunDown(context.Background(), true, false))
+
+			require.NotEqual(t, -1, firstCall(c.calls(t), "terraform apply"))
+		})
+	}
+}
+
+func TestRunDown_UnrecordedVMsOverrideStillAsks(t *testing.T) {
+	c := newLiveCluster(t)
+	unrecorded["empty record"](t, c)
+	c.app.Cfg.DestroyUnrecordedVMs = true
+	c.app.Cfg.AutoApprove = false
+	answerPrompts(t, "yes", "no")
+
+	require.NoError(t, c.app.RunDown(context.Background(), true, false))
+
+	assert.Equal(t, -1, firstCall(c.calls(t), "terraform apply"))
+}
+
+func TestRunDown_OtherClusterNameIsRefused(t *testing.T) {
+	for _, override := range []bool{false, true} {
+		for _, force := range []bool{false, true} {
+			t.Run(fmt.Sprintf("override=%v force=%v", override, force), func(t *testing.T) {
+				c := newLiveCluster(t)
+				tfvars, err := os.ReadFile(c.app.Cfg.TerraformTFVars)
+				require.NoError(t, err)
+				require.NoError(t, os.WriteFile(c.app.Cfg.TerraformTFVars,
+					append([]byte("cluster_name = \"test\"\n"), tfvars...), 0644))
+				c.app.Cfg.ClusterName = "scratch"
+				c.app.Cfg.DestroyUnrecordedVMs = override
+				before := c.state(t)
+
+				err = c.app.RunDown(context.Background(), false, force)
+
+				require.ErrorContains(t, err, `the tfvars describe cluster "test"`)
+				c.requireUntouched(t, before)
+				assert.NotContains(t, c.console.String(), "This deletes cluster")
+			})
+		}
+	}
 }
 
 func TestVMsToStop(t *testing.T) {
