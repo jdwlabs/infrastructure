@@ -479,6 +479,8 @@ that plan is accepted and confirmed. Use --dry-run to stop after the plan.`,
 		},
 	}
 
+	cmd.Flags().BoolVar(&a.Cfg.ClearRecord, "clear-record", false,
+		"Destroy nothing; clear the bootstrap record of a cluster whose Talos VMs are already gone from the state")
 	cmd.Flags().BoolVar(&a.Cfg.DestroyUnrecordedVMs, "destroy-unrecorded-vms", false,
 		"Destroy Talos VMs the bootstrap record does not list, such as a failed bootstrap's (not implied by --force or --auto-approve)")
 	cmd.Flags().BoolVar(&skipDrain, "skip-drain", false, "Skip kubectl drain before destroying")

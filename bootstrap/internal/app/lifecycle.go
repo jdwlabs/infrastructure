@@ -393,6 +393,12 @@ func (app *App) RunDown(ctx context.Context, skipDrain, force bool) error {
 	if err := app.requireTFVarsCluster(); err != nil {
 		return fmt.Errorf("down: %w", err)
 	}
+	if app.Cfg.ClearRecord {
+		if err := app.clearRecord(ctx, deployed); err != nil {
+			return fmt.Errorf("down: %w", err)
+		}
+		return nil
+	}
 	var recorded []types.VMID
 	for _, node := range slices.Concat(deployed.ControlPlanes, deployed.Workers) {
 		recorded = append(recorded, node.VMID)
@@ -449,9 +455,50 @@ func (app *App) RunDown(ctx context.Context, skipDrain, force bool) error {
 	// Reset bootstrap state so the next `talops up` starts fresh.
 	// Without this, stale state causes the reconciler to skip bootstrap
 	// and fail trying to reach a K8s API that doesn't exist yet.
-	app.resetBootstrapState(ctx)
+	if err := app.resetBootstrapState(ctx); err != nil {
+		return fmt.Errorf("down: the cluster is destroyed but its bootstrap record still describes it; "+
+			"run `talops down --clear-record`: %w", err)
+	}
 
 	return nil
+}
+
+// clearRecord forgets a cluster whose VMs are already gone, for when a destroy
+// finished but the record could not be updated. It destroys nothing. Left in
+// place, the record would make `up` treat new machines as already bootstrapped.
+func (app *App) clearRecord(ctx context.Context, deployed *types.ClusterState) error {
+	tfDir, err := app.ResolveTerraformDir()
+	if err != nil {
+		return err
+	}
+	runner := terraform.NewRunner(tfDir, app.Logger)
+	if err := runner.Init(ctx); err != nil {
+		return err
+	}
+	resources, err := runner.StateList(ctx)
+	if err != nil {
+		return fmt.Errorf("state list: %w", err)
+	}
+	if left := filterTargets(resources, talosNodeTargets); len(left) > 0 {
+		return fmt.Errorf("terraform state still lists %d Talos VM(s); --clear-record is only for a state with none", len(left))
+	}
+
+	if !deployed.BootstrapCompleted && len(deployed.ControlPlanes) == 0 && len(deployed.Workers) == 0 {
+		app.Logger.Info("the bootstrap record describes no cluster, nothing to clear")
+		return nil
+	}
+	_, _ = fmt.Fprintf(app.Session.Console,
+		"Terraform state lists no Talos nodes. The bootstrap record of cluster %q lists %d control plane(s) and %d worker(s).\n"+
+			"Clear it only if those machines are gone, not merely missing from this state.\n",
+		app.Cfg.ClusterName, len(deployed.ControlPlanes), len(deployed.Workers))
+	if app.Cfg.DryRun {
+		app.Logger.Info("dry run complete, record unchanged")
+		return nil
+	}
+	if !app.Cfg.AutoApprove && !app.PromptConfirm("Clear the record? [y/N]: ") {
+		return nil
+	}
+	return app.resetBootstrapState(ctx)
 }
 
 // requireTFVarsCluster refuses a cluster name the tfvars do not agree with.
@@ -472,7 +519,7 @@ func (app *App) requireTFVarsCluster() error {
 // resetBootstrapState clears the bootstrap after a full cluster teardown.
 // Preserves RemovedNodes for audit trail but marks the cluster as not bootstrapped
 // and clears all active node lists.
-func (app *App) resetBootstrapState(ctx context.Context) {
+func (app *App) resetBootstrapState(ctx context.Context) error {
 	cfg := app.Cfg
 	stateMgr := state.NewManager(cfg, app.Logger)
 	if err := stateMgr.ResolveTFVarsPath(); err != nil {
@@ -484,7 +531,7 @@ func (app *App) resetBootstrapState(ctx context.Context) {
 
 	deployed, err := stateMgr.LoadDeployedState(ctx)
 	if err != nil {
-		app.Logger.Warn("could not load deployed state for reset", zap.Error(err))
+		return fmt.Errorf("load bootstrap record: %w", err)
 	}
 
 	// Move all active nodes to removed audit trail
@@ -507,10 +554,10 @@ func (app *App) resetBootstrapState(ctx context.Context) {
 	deployed.Timestamp = now
 
 	if err := stateMgr.Save(ctx, deployed); err != nil {
-		app.Logger.Warn("failed to reset bootstrap state", zap.Error(err))
-	} else {
-		app.Logger.Info("bootstrap state reset after cluster teardown")
+		return fmt.Errorf("save reset bootstrap record: %w", err)
 	}
+	app.Logger.Info("bootstrap state reset after cluster teardown")
+	return nil
 }
 
 // loadDeployedState reads the bootstrap record of the cluster named in tfvars.
