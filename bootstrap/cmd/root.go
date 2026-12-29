@@ -385,6 +385,8 @@ kubeconfig check, or a plan that cannot be read, stops the run before that.`,
 		},
 	}
 
+	cmd.Flags().BoolVar(&a.Cfg.DestroyUnrecordedVMs, "destroy-unrecorded-vms", false,
+		"Apply a plan that deletes Talos VMs the bootstrap record does not list, without draining them (not implied by --auto-approve)")
 	cmd.Flags().BoolVar(&skipInfra, "skip-infra", false, "Skip Terraform provisioning, run only reconcile")
 
 	return cmd

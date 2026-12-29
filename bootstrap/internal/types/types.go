@@ -234,7 +234,7 @@ type Config struct {
 	LogDir           string `json:"log_dir"`
 	NoColor          bool   `json:"no_color"`
 
-	// DestroyUnrecordedVMs lets `down` destroy VMs the bootstrap record does not list.
+	// DestroyUnrecordedVMs lets `down` and `up` destroy VMs the bootstrap record does not list.
 	DestroyUnrecordedVMs bool
 	// ClearRecord makes `down` only clear the record of a cluster whose VMs are gone.
 	ClearRecord bool
