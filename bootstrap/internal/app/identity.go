@@ -173,3 +173,24 @@ func (app *App) identifyDeparting(
 	}
 	return nil
 }
+
+// removalProgress is how far a removal got with its current node.
+type removalProgress struct{ name, state string }
+
+// removalStopped adds to the error of a stopped removal what the run changed and
+// how to go on.
+func (app *App) removalStopped(err error, removed []types.VMID, vmid types.VMID, progress removalProgress, next string) error {
+	done := "none"
+	if len(removed) > 0 {
+		done = fmt.Sprintf("VMIDs %v", removed)
+	}
+	state := progress.state
+	if state == "" {
+		state = "untouched"
+	}
+	current := fmt.Sprintf("VMID %d: %s", vmid, state)
+	if progress.name != "" && progress.state != "" {
+		current += fmt.Sprintf(" (to put it back to work: kubectl --context %s uncordon %s)", app.Cfg.ClusterName, progress.name)
+	}
+	return fmt.Errorf("%w\nAlready removed from the cluster and the record: %s.\n%s.\n%s", err, done, current, next)
+}

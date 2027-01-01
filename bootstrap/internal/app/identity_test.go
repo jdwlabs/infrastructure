@@ -94,6 +94,7 @@ func TestRemoval_AddressTakenDuringTheDrainIsNotReset(t *testing.T) {
 	err := removals["reconcile"](t, c)
 
 	require.ErrorContains(t, err, "the server answering there is another one")
+	require.ErrorContains(t, err, "VMID 301: drained and still cordoned")
 	assert.Equal(t, -1, firstCall(c.calls(t), "talos reset"))
 	assert.Len(t, c.deployed(t).Workers, 2)
 }
