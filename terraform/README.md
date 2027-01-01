@@ -298,6 +298,11 @@ cannot be replaced this way. `infra deploy` also refuses to delete a control
 plane VM the bootstrap record does not list, unless given
 `--destroy-unrecorded-vms`.
 
+`--destroy-unrecorded-vms` does not skip the quorum check. Where the record
+describes a running cluster and the plan deletes a control plane VM it does not
+list, every member the record cannot place counts as lost: the recorded ones
+that stay and answer must be a majority on their own.
+
 A replaced control plane that is no etcd member does not count, and destroying
 one is not held up: it cannot cost quorum.
 

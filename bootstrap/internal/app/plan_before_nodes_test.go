@@ -785,7 +785,12 @@ func (c *liveCluster) controlPlanes(t *testing.T, keep int) {
 		{VMID: 202, IP: net.ParseIP("127.0.0.12")},
 	}
 	c.record(t, deployed)
+	c.controlPlanesWanted(t, keep)
+}
 
+// controlPlanesWanted puts the first keep control planes in the tfvars.
+func (c *liveCluster) controlPlanesWanted(t *testing.T, keep int) {
+	t.Helper()
 	var blocks []string
 	for i := range keep {
 		blocks = append(blocks, fmt.Sprintf("{\n node_name = \"pve1\"\n vm_name = \"cp-%d\"\n vmid = %d\n cpu_cores = 4\n memory = 8192\n disk_size = 50\n }", i, 200+i))
