@@ -206,8 +206,10 @@ node touched, if:
 - `--cluster` names another cluster than `cluster_name` in the tfvars
 - the state lists no Talos VM while the record still describes a cluster
 
-`talops infra destroy` destroys everything in the state, and holds its Talos VMs
-to the same record: it stops on a VM the record does not list, and on a state
+`talops infra destroy` destroys everything in the state except other machines: a
+plan that deletes any VM but a Talos node is refused, whatever the flags and
+whether or not Terraform would protect it. It holds the Talos VMs to the same
+record as `down`: it stops on a VM the record does not list, and on a state
 with no Talos VM while the record describes a cluster. No flag overrides that.
 It does not clear the record; run `talops down --clear-record` afterwards.
 
