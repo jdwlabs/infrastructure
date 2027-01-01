@@ -722,6 +722,9 @@ func (app *App) executePlan(
 			zap.Int("removing", len(plan.RemoveControlPlanes)))
 	}
 
+	// Taken before the record shrinks: a node whose deletion failed is still listed.
+	recorded := recordedAddresses(deployed)
+
 	// Phase 1: Remove workers
 	if len(plan.RemoveWorkers) > 0 {
 		app.Logger.Info("removing workers", zap.Int("count", len(plan.RemoveWorkers)))
@@ -745,7 +748,7 @@ func (app *App) executePlan(
 			}
 
 			if nodeIP != nil {
-				if err := app.removeNodeFromCluster(ctx, k8sClient, app.removalAPI(talosClient), vmid, nodeIP, nil); err != nil {
+				if err := app.removeNodeFromCluster(ctx, k8sClient, app.removalAPI(talosClient), vmid, nodeIP, recorded, nil); err != nil {
 					return err
 				}
 			}
@@ -786,7 +789,7 @@ func (app *App) executePlan(
 				quorum := func(ctx context.Context) (controlPlaneRemoval, error) {
 					return checkControlPlaneRemoval(ctx, app.removalAPI(talosClient), deployed.ControlPlanes, plan.RemoveControlPlanes[i:])
 				}
-				if err := app.removeNodeFromCluster(ctx, k8sClient, app.removalAPI(talosClient), vmid, nodeIP, quorum); err != nil {
+				if err := app.removeNodeFromCluster(ctx, k8sClient, app.removalAPI(talosClient), vmid, nodeIP, recorded, quorum); err != nil {
 					return err
 				}
 			}

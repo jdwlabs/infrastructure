@@ -1124,7 +1124,7 @@ func TestRemoveNodeFromCluster_NoEndpointIsAnError(t *testing.T) {
 	k8s := kubectl.NewClient(c.app.Logger)
 
 	err := c.app.removeNodeFromCluster(context.Background(), k8s, c.talos, 200,
-		net.ParseIP("127.0.0.10"), func(context.Context) (controlPlaneRemoval, error) {
+		net.ParseIP("127.0.0.10"), nil, func(context.Context) (controlPlaneRemoval, error) {
 			return controlPlaneRemoval{}, nil
 		})
 
