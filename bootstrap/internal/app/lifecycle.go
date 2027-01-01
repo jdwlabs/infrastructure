@@ -290,7 +290,7 @@ func (app *App) removeDepartingNodes(
 		}
 
 		if nodeIP != nil {
-			if err := app.removeNodeFromCluster(ctx, k8sClient, nodes, vmid, nodeIP, nil, false); err != nil {
+			if err := app.removeNodeFromCluster(ctx, k8sClient, nodes, vmid, nodeIP, nil); err != nil {
 				return err
 			}
 		}
@@ -319,12 +319,10 @@ func (app *App) removeDepartingNodes(
 		}
 
 		if nodeIP != nil {
-			// Earlier removals and drains take time.
-			removal, err := checkControlPlaneRemoval(ctx, nodes, deployed.ControlPlanes, plan.RemoveControlPlanes[i:])
-			if err != nil {
-				return err
+			quorum := func(ctx context.Context) (controlPlaneRemoval, error) {
+				return checkControlPlaneRemoval(ctx, nodes, deployed.ControlPlanes, plan.RemoveControlPlanes[i:])
 			}
-			if err := app.removeNodeFromCluster(ctx, k8sClient, nodes, vmid, nodeIP, removal.endpoint, !removal.gone[vmid]); err != nil {
+			if err := app.removeNodeFromCluster(ctx, k8sClient, nodes, vmid, nodeIP, quorum); err != nil {
 				return err
 			}
 		}
@@ -355,9 +353,17 @@ func (app *App) removeNodeFromCluster(
 	talosClient removalTalos,
 	vmid types.VMID,
 	nodeIP net.IP,
-	healthyEndpoint net.IP, // non-nil for CPs: another CP to query for etcd ops
-	etcdMember bool,
+	// quorum is nil for workers. It refuses a removal that would cost etcd its
+	// quorum, and names the control plane to carry it out through.
+	quorum func(context.Context) (controlPlaneRemoval, error),
 ) error {
+	// A refusal before the drain leaves the node in service.
+	if quorum != nil {
+		if _, err := quorum(ctx); err != nil {
+			return err
+		}
+	}
+
 	nodeName, drainErr := k8sClient.GetNodeNameByIP(ctx, nodeIP)
 	switch {
 	case errors.Is(drainErr, kubectl.ErrNodeNotFound):
@@ -378,6 +384,17 @@ func (app *App) removeNodeFromCluster(
 		}
 		app.Logger.Warn("removing an undrained node", zap.Int("vmid", int(vmid)), zap.Error(drainErr))
 	}
+
+	// The drain takes time, so ask again right before the member goes.
+	var removal controlPlaneRemoval
+	if quorum != nil {
+		var err error
+		if removal, err = quorum(ctx); err != nil {
+			return fmt.Errorf("after draining VMID %d, which is not removed and stays cordoned: %w", vmid, err)
+		}
+	}
+	healthyEndpoint := removal.endpoint
+	etcdMember := quorum != nil && !removal.gone[vmid]
 
 	// Remove from etcd before deleting from K8s (control planes only)
 	if etcdMember && healthyEndpoint == nil {

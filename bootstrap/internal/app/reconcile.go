@@ -745,7 +745,7 @@ func (app *App) executePlan(
 			}
 
 			if nodeIP != nil {
-				if err := app.removeNodeFromCluster(ctx, k8sClient, app.removalAPI(talosClient), vmid, nodeIP, nil, false); err != nil {
+				if err := app.removeNodeFromCluster(ctx, k8sClient, app.removalAPI(talosClient), vmid, nodeIP, nil); err != nil {
 					return err
 				}
 			}
@@ -783,12 +783,10 @@ func (app *App) executePlan(
 			}
 
 			if nodeIP != nil {
-				// Removing the workers can take long enough to lose a member.
-				removal, err := checkControlPlaneRemoval(ctx, app.removalAPI(talosClient), deployed.ControlPlanes, plan.RemoveControlPlanes[i:])
-				if err != nil {
-					return err
+				quorum := func(ctx context.Context) (controlPlaneRemoval, error) {
+					return checkControlPlaneRemoval(ctx, app.removalAPI(talosClient), deployed.ControlPlanes, plan.RemoveControlPlanes[i:])
 				}
-				if err := app.removeNodeFromCluster(ctx, k8sClient, app.removalAPI(talosClient), vmid, nodeIP, removal.endpoint, !removal.gone[vmid]); err != nil {
+				if err := app.removeNodeFromCluster(ctx, k8sClient, app.removalAPI(talosClient), vmid, nodeIP, quorum); err != nil {
 					return err
 				}
 			}
