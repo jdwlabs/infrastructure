@@ -160,20 +160,6 @@ func (r *Runner) ApplyWithRetry(ctx context.Context, planFile string, maxRetries
 	return fmt.Errorf("terraform apply: max retries exceeded")
 }
 
-// Destroy runs terraform destroy with auto-approve, streaming output to the configured writer.
-func (r *Runner) Destroy(ctx context.Context, extraArgs ...string) error {
-	args := []string{"destroy", "-auto-approve"}
-	args = append(args, extraArgs...)
-
-	cmd := r.command(ctx, args...)
-	cmd.Stdout = r.output
-	cmd.Stderr = r.output
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("terraform destroy: %w", err)
-	}
-	return nil
-}
-
 // ShowJSON runs terraform show -json on a plan file and returns parsed output.
 func (r *Runner) ShowJSON(ctx context.Context, planFile string) (*PlanOutput, error) {
 	cmd := r.command(ctx, "show", "-json", planFile)
