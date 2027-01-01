@@ -587,33 +587,19 @@ func (app *App) destroyInfra(ctx context.Context, tfDir string, opts destroyOpti
 			"but nodes already drained or VMs already powered off stay that way: %w", err)
 	}
 
-	if opts.strict && !fileExists(planFile) {
-		return false, fmt.Errorf("the confirmed destroy plan is gone, nothing destroyed")
-	}
-
 	// Apply destroy
 	app.Logger.Info("destroying resources")
-	if _, statErr := os.Stat(planFile); statErr == nil {
-		applyArgs := []string{"-auto-approve"}
-		if force {
-			applyArgs = append(applyArgs, "-refresh=false")
-		}
-		if err := runner.Apply(ctx, planFile, applyArgs...); err != nil {
-			// A direct destroy plans afresh and approves itself, past every
-			// check made on the confirmed plan.
-			if force && !opts.strict && ctx.Err() == nil {
-				app.Logger.Warn("plan apply failed, trying direct destroy", zap.Error(err))
-				if err := runner.Destroy(ctx, tfOpts...); err != nil {
-					return false, fmt.Errorf("terraform destroy failed: %w", err)
-				}
-			} else {
-				return false, err
-			}
-		}
-	} else if force && !opts.strict {
-		if err := runner.Destroy(ctx, tfOpts...); err != nil {
-			return false, fmt.Errorf("terraform destroy failed: %w", err)
-		}
+	applyArgs := []string{"-auto-approve"}
+	if force {
+		applyArgs = append(applyArgs, "-refresh=false")
+	}
+	// Only the listed plan is applied. `terraform destroy` would plan afresh and
+	// approve itself, past every check made on it.
+	if !fileExists(planFile) {
+		return false, fmt.Errorf("the confirmed destroy plan is gone, nothing destroyed")
+	}
+	if err := runner.Apply(ctx, planFile, applyArgs...); err != nil {
+		return false, err
 	}
 
 	remaining, err := runner.StateList(ctx)

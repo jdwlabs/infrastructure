@@ -40,3 +40,23 @@ func TestRunDown_PlanWithAnUnrecordedVMStops(t *testing.T) {
 		})
 	}
 }
+
+func TestRunInfraDestroy_FailedApplyNeverFallsBackToAnUncheckedDestroy(t *testing.T) {
+	c := newLiveCluster(t)
+	c.set(t, "apply-fails", "")
+
+	err := c.app.RunInfraDestroy(context.Background(), c.app.Cfg.TerraformDir, true, false)
+
+	require.ErrorContains(t, err, "terraform apply")
+	assert.Equal(t, -1, firstCall(c.calls(t), "terraform destroy"))
+}
+
+func TestRunInfraDestroy_RefusedPlanNeverFallsBackToAnUncheckedDestroy(t *testing.T) {
+	c := newLiveCluster(t)
+	c.set(t, "plan-exit", "1")
+
+	err := c.app.RunInfraDestroy(context.Background(), c.app.Cfg.TerraformDir, true, false)
+
+	require.Error(t, err)
+	assert.Equal(t, -1, firstCall(c.calls(t), "terraform destroy"))
+}
