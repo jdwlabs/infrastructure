@@ -368,7 +368,9 @@ nothing.
 
 `talops down` and `talops up` both plan before they touch a node. If Terraform
 refuses the plan, or you decline it, no node is drained or reset. `up` removes
-only nodes whose VMs the plan deletes and lists them before asking. It stops
+only nodes whose VMs the plan deletes and lists them before asking; the
+reconcile it runs afterwards leaves the others in the cluster, and `talops
+reconcile` removes them. It stops
 before asking if:
 
 - the etcd quorum, Talos or kubeconfig check fails, or the removal would leave
