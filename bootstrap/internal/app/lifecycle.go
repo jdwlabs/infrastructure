@@ -549,6 +549,9 @@ func (app *App) clearRecord(ctx context.Context, deployed *types.ClusterState) e
 		return err
 	}
 	runner := terraform.NewRunner(tfDir, app.Logger)
+	if app.Session != nil {
+		runner.SetOutput(app.Session.Console)
+	}
 	if err := runner.Init(ctx); err != nil {
 		return err
 	}

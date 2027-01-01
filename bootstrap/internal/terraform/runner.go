@@ -45,10 +45,19 @@ func (r *Runner) Init(ctx context.Context) error {
 	r.logger.Debug("running terraform init")
 	cmd := r.command(ctx, "init", "-input=false")
 	output, err := cmd.CombinedOutput()
+	r.keepCancelled(cmd, output)
 	if err != nil {
 		return fmt.Errorf("terraform init: %w\n%s", err, string(output))
 	}
 	return nil
+}
+
+// keepCancelled streams the captured output of a cancelled run, which would
+// otherwise be only in the returned error and so not in the session log.
+func (r *Runner) keepCancelled(cmd *tfCmd, output []byte) {
+	if !cmd.cancelledAt.IsZero() {
+		_, _ = r.output.Write(output)
+	}
 }
 
 // Fmt runs terraform fmt
@@ -79,6 +88,7 @@ func (r *Runner) Plan(ctx context.Context, planFile string, extraArgs ...string)
 
 	cmd := r.command(ctx, args...)
 	output, err := cmd.CombinedOutput()
+	r.keepCancelled(cmd, output)
 	if err != nil {
 		if exitErr, ok := err.(*exec.ExitError); ok {
 			// Exit code 2 means changes present
@@ -99,6 +109,7 @@ func (r *Runner) DestroyPlan(ctx context.Context, planFile string, extraArgs ...
 
 	cmd := r.command(ctx, args...)
 	output, err := cmd.CombinedOutput()
+	r.keepCancelled(cmd, output)
 	if err != nil {
 		return fmt.Errorf("terraform plan -destroy: %w\n%s", err, string(output))
 	}

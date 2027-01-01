@@ -23,6 +23,7 @@ type tfCmd struct {
 	*exec.Cmd
 	ctx         context.Context
 	name        string
+	logger      *zap.Logger
 	locks       bool
 	cancelledAt time.Time
 }
@@ -31,7 +32,7 @@ type tfCmd struct {
 func (r *Runner) command(ctx context.Context, args ...string) *tfCmd {
 	cmd := execCommandContext(ctx, "terraform", args...)
 	cmd.Dir = r.dir
-	c := &tfCmd{Cmd: cmd, ctx: ctx, name: args[0]}
+	c := &tfCmd{Cmd: cmd, ctx: ctx, name: args[0], logger: r.logger}
 	cmd.WaitDelay = readStopGrace
 	switch c.name {
 	case "init", "plan", "apply", "destroy":
@@ -80,5 +81,7 @@ func (c *tfCmd) finish(err error) error {
 	default:
 		outcome = "was interrupted and exited by itself: the state holds what it finished and the rest was not done"
 	}
+	// The error only reaches stderr, which may be gone by now.
+	c.logger.Warn(fmt.Sprintf("terraform %s %s", c.name, outcome))
 	return fmt.Errorf("terraform %s %s: %w", c.name, outcome, errors.Join(c.ctx.Err(), err))
 }

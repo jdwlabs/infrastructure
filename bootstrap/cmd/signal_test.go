@@ -46,6 +46,14 @@ rm lock
 exit $stop
 `
 
+// planningTerraform is a plan that reports what it was doing when interrupted.
+const planningTerraform = `#!/bin/sh
+trap 'echo "interrupted while refreshing"; exit 1' INT
+: > ready
+n=0
+while [ $n -lt 400 ]; do sleep 0.05; n=$((n + 1)); done
+`
+
 // TestApplyHelperProcess is a talops that applies: the commands' signal handling
 // around a real run session and Terraform runner.
 func TestApplyHelperProcess(t *testing.T) {
@@ -61,7 +69,14 @@ func TestApplyHelperProcess(t *testing.T) {
 	}
 	runner := terraform.NewRunner(dir, session.Logger)
 	runner.SetOutput(session.Console)
-	err = runner.Apply(ctx, "plan")
+	switch os.Getenv("GO_APPLY_HELPER_COMMAND") {
+	case "init":
+		err = runner.Init(ctx)
+	case "plan":
+		_, err = runner.Plan(ctx, "plan")
+	default:
+		err = runner.Apply(ctx, "plan")
+	}
 	session.Close(err)
 	os.Exit(0)
 }
@@ -112,12 +127,17 @@ func stopApply(t *testing.T, ignoreHangup bool, stop func(t *testing.T, dir stri
 	}
 
 	written, _ := os.ReadFile(filepath.Join(dir, "state"))
+	return strings.TrimSpace(string(written)), consoleLog(t, dir)
+}
+
+func consoleLog(t *testing.T, dir string) string {
+	t.Helper()
 	logs, err := filepath.Glob(filepath.Join(dir, "logs", "*", "*", "console.log"))
 	require.NoError(t, err)
 	require.Len(t, logs, 1)
 	logged, err := os.ReadFile(logs[0])
 	require.NoError(t, err)
-	return strings.TrimSpace(string(written)), string(logged)
+	return string(logged)
 }
 
 func TestClosingTheTerminalLetsTerraformFinish(t *testing.T) {
@@ -128,6 +148,36 @@ func TestClosingTheTerminalLetsTerraformFinish(t *testing.T) {
 
 	assert.Equal(t, "interrupted", state)
 	assert.Contains(t, console, "finishing 4")
+	assert.Contains(t, console, "terraform apply was interrupted")
+}
+
+func TestClosingTheTerminalLogsHowACapturedCommandEnded(t *testing.T) {
+	for _, command := range []string{"init", "plan"} {
+		t.Run(command, func(t *testing.T) {
+			bin, dir := t.TempDir(), t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(bin, "terraform"), []byte(planningTerraform), 0755))
+			cmd := exec.Command(os.Args[0], "-test.run=^TestApplyHelperProcess$")
+			cmd.Env = append(os.Environ(), "GO_APPLY_HELPER_DIR="+dir, "GO_APPLY_HELPER_COMMAND="+command,
+				"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+			stderr, err := cmd.StderrPipe()
+			require.NoError(t, err)
+			require.NoError(t, cmd.Start())
+			t.Cleanup(func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) })
+			require.Eventually(t, func() bool {
+				_, err := os.Stat(filepath.Join(dir, "ready"))
+				return err == nil
+			}, 20*time.Second, 10*time.Millisecond)
+
+			require.NoError(t, stderr.Close())
+			require.NoError(t, syscall.Kill(-cmd.Process.Pid, syscall.SIGHUP))
+			require.NoError(t, cmd.Wait())
+
+			logged := consoleLog(t, dir)
+			assert.Contains(t, logged, "interrupted while refreshing")
+			assert.Contains(t, logged, "terraform "+command+" was interrupted")
+		})
+	}
 }
 
 func TestCtrlCThatAlsoStopsTeeLetsTerraformFinish(t *testing.T) {
