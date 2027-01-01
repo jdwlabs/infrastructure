@@ -114,10 +114,58 @@ func (app *App) planDepartingNodes(ctx context.Context, infraPlan *terraform.Pla
 	plan.RemoveControlPlanes = slices.DeleteFunc(plan.RemoveControlPlanes, keepsVM)
 
 	replaced := replacedControlPlanes(deleted, deployed, plan.RemoveControlPlanes)
-	removing := len(plan.RemoveWorkers) > 0 || len(plan.RemoveControlPlanes) > 0
-	if !removing && len(replaced) == 0 {
+
+	// A worker that stays in the tfvars while its VM goes is replaced. It leaves
+	// the cluster like any other, and the reconcile after the apply adds it back.
+	var replacedWorkers []types.VMID
+	for vmid, role := range deleted {
+		if spec, wanted := desired[vmid]; wanted && spec.Role == types.RoleWorker && role == types.RoleWorker &&
+			!slices.Contains(plan.RemoveWorkers, vmid) {
+			replacedWorkers = append(replacedWorkers, vmid)
+		}
+	}
+	workers, err := checkReplacedWorkers(replacedWorkers, deployed, "talops up")
+	if err != nil {
+		return nil, err
+	}
+	plan.RemoveWorkers = append(plan.RemoveWorkers, workers...)
+
+	if len(plan.RemoveWorkers) == 0 && len(plan.RemoveControlPlanes) == 0 && len(replaced) == 0 {
 		return nil, nil
 	}
+	return app.vetRemovals(ctx, stateMgr, deployed, plan, replaced, "talops up")
+}
+
+// checkReplacedWorkers allows a run to replace one worker, as each takes its
+// disks, and the Longhorn copies on them, with it. It returns the ones still in
+// the record, which are to be drained; one already removed by a run that then
+// failed counts towards the limit, its VM being still to go.
+func checkReplacedWorkers(replaced []types.VMID, deployed *types.ClusterState, again string) ([]types.VMID, error) {
+	slices.Sort(replaced)
+	if len(replaced) > 1 {
+		return nil, fmt.Errorf("the plan replaces workers with VMIDs %v, but only one may be replaced in a run; "+
+			"nothing was changed. Make the plan replace only one (`talops infra plan` shows why each is replaced) "+
+			"and run `%s` again, or follow \"Replaced workers\" in terraform/README.md", replaced, again)
+	}
+	return slices.DeleteFunc(replaced, func(vmid types.VMID) bool {
+		return !slices.ContainsFunc(deployed.Workers, func(w types.NodeState) bool { return w.VMID == vmid })
+	}), nil
+}
+
+// vetRemovals checks that the nodes in plan can leave the cluster and that the
+// replaced control planes can be destroyed, and returns the work to do once the
+// infrastructure plan is confirmed. again is the command that runs this once
+// more.
+func (app *App) vetRemovals(
+	ctx context.Context,
+	stateMgr *state.Manager,
+	deployed *types.ClusterState,
+	plan *types.ReconcilePlan,
+	replaced []types.VMID,
+	again string,
+) (func(context.Context) error, error) {
+	cfg := app.Cfg
+	removing := len(plan.RemoveWorkers) > 0 || len(plan.RemoveControlPlanes) > 0
 
 	if err := requireAddresses(deployed, plan); err != nil {
 		return nil, err
@@ -167,7 +215,7 @@ func (app *App) planDepartingNodes(ctx context.Context, infraPlan *terraform.Pla
 	app.printReplacedControlPlanes(deployed, replaced, removal.replacedMembers)
 
 	return func(ctx context.Context) error {
-		return app.removeDepartingNodes(ctx, stateMgr, deployed, plan, replaced, k8sClient, nodes)
+		return app.removeDepartingNodes(ctx, stateMgr, deployed, plan, replaced, k8sClient, nodes, again)
 	}, nil
 }
 
@@ -190,15 +238,18 @@ func (app *App) runningClusterTalos(ctx context.Context) (*talos.Client, error) 
 	return talosClient, nil
 }
 
-// checkDestroyedControlPlanes vets a plan for `infra deploy`, which takes no
-// node out of the cluster: every control plane VM the plan deletes leaves its
-// etcd member behind.
-func (app *App) checkDestroyedControlPlanes(ctx context.Context, infraPlan *terraform.PlanOutput) (func(context.Context) error, error) {
+// checkDestroyedNodes vets a plan for `infra deploy`. A worker it replaces is
+// drained and removed as `up` would. A control plane VM it deletes leaves its
+// etcd member behind, as no control plane is taken out of the cluster here.
+func (app *App) checkDestroyedNodes(ctx context.Context, infraPlan *terraform.PlanOutput) (func(context.Context) error, error) {
 	deleted, err := deletedTalosVMs(infraPlan)
 	if err != nil {
 		return nil, err
 	}
-	maps.DeleteFunc(deleted, func(_ types.VMID, role types.Role) bool { return role != types.RoleControlPlane })
+	replacements := replacedWorkerVMs(infraPlan)
+	maps.DeleteFunc(deleted, func(vmid types.VMID, role types.Role) bool {
+		return role != types.RoleControlPlane && !slices.Contains(replacements, vmid)
+	})
 	if len(deleted) == 0 {
 		return nil, nil
 	}
@@ -213,8 +264,19 @@ func (app *App) checkDestroyedControlPlanes(ctx context.Context, infraPlan *terr
 	if err := app.checkDeletionsRecorded(deleted, deployed); err != nil {
 		return nil, err
 	}
+	if !deployed.BootstrapCompleted {
+		return nil, nil
+	}
 	destroyed := replacedControlPlanes(deleted, deployed, nil)
-	if !deployed.BootstrapCompleted || len(destroyed) == 0 {
+	workers, err := checkReplacedWorkers(replacements, deployed, "talops infra deploy")
+	if err != nil {
+		return nil, err
+	}
+	if len(workers) > 0 {
+		return app.vetRemovals(ctx, state.NewManager(app.Cfg, app.Logger), deployed,
+			&types.ReconcilePlan{RemoveWorkers: workers}, destroyed, "talops infra deploy")
+	}
+	if len(destroyed) == 0 {
 		return nil, nil
 	}
 
@@ -321,6 +383,19 @@ func (app *App) printDepartingNodes(deployed *types.ClusterState, plan *types.Re
 	list(types.RoleWorker, plan.RemoveWorkers, deployed.Workers)
 }
 
+// replacedWorkerVMs lists the worker VMs a plan deletes and creates anew.
+func replacedWorkerVMs(plan *terraform.PlanOutput) []types.VMID {
+	var replaced []types.VMID
+	for _, rc := range plan.ResourceChanges {
+		vmid, ok := rc.Change.Before["vm_id"].(float64)
+		if ok && inTargets(rc.Address, talosNodeTargets) && !inTargets(rc.Address, []string{controlPlaneResource}) &&
+			slices.Contains(rc.Change.Actions, "delete") && slices.Contains(rc.Change.Actions, "create") {
+			replaced = append(replaced, types.VMID(vmid))
+		}
+	}
+	return replaced
+}
+
 // replacedControlPlanes lists the recorded control planes whose VMs a plan
 // deletes though they are not leaving the cluster, which a replacement does.
 func replacedControlPlanes(deleted map[types.VMID]types.Role, deployed *types.ClusterState, departing []types.VMID) []types.VMID {
@@ -407,6 +482,7 @@ func (app *App) removeDepartingNodes(
 	replaced []types.VMID,
 	k8sClient *kubectl.Client,
 	nodes removalTalos,
+	again string,
 ) error {
 	app.Logger.Info("pre-infra removal: nodes need graceful removal before terraform destroy",
 		zap.Int("workers", len(plan.RemoveWorkers)),
@@ -433,7 +509,7 @@ func (app *App) removeDepartingNodes(
 	// Taken before the record shrinks: a node whose deletion failed is still listed.
 	recorded := recordedAddresses(deployed)
 	var removed []types.VMID
-	const next = "Terraform has applied nothing. Fix the cause and run `talops up` again."
+	next := fmt.Sprintf("Terraform has applied nothing. Fix the cause and run `%s` again.", again)
 
 	// Remove workers
 	for _, vmid := range plan.RemoveWorkers {
