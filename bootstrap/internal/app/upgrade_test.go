@@ -467,7 +467,7 @@ func TestRunUpgrade_KeepsPollingOnEmptyVersion(t *testing.T) {
 // TestPrintUpgradePlan_UsesSchematic verifies --plan applies the same rule as a run.
 func TestPrintUpgradePlan_UsesSchematic(t *testing.T) {
 	core, logs := observer.New(zap.InfoLevel)
-	a := &App{Cfg: types.TestConfig(), Logger: zap.New(core)}
+	a := &App{Cfg: types.TestConfig(), Logger: zap.New(core), proxmox: upgradeProxmox{}}
 	a.Cfg.PlanMode = true
 	deps := &mockUpgradeDeps{
 		nodeVersions:   map[string]string{"192.168.1.21": "v1.13.4", "192.168.1.22": "v1.13.4", "192.168.1.23": "v1.13.4"},
@@ -493,8 +493,9 @@ func TestRunUpgrade_DryRunExitsEarly(t *testing.T) {
 	cfg.DryRun = true
 
 	a := &App{
-		Cfg:    cfg,
-		Logger: testLogger(t),
+		proxmox: upgradeProxmox{},
+		Cfg:     cfg,
+		Logger:  testLogger(t),
 	}
 
 	deployed := &types.ClusterState{
@@ -519,8 +520,9 @@ func TestRunUpgrade_PlanModeExitsEarly(t *testing.T) {
 	cfg.DryRun = true
 
 	a := &App{
-		Cfg:    cfg,
-		Logger: testLogger(t),
+		proxmox: upgradeProxmox{},
+		Cfg:     cfg,
+		Logger:  testLogger(t),
 	}
 
 	deployed := &types.ClusterState{
@@ -540,8 +542,9 @@ func TestRunUpgrade_SkipsNodeAlreadyAtVersion(t *testing.T) {
 	cfg.AutoApprove = true
 
 	a := &App{
-		Cfg:    cfg,
-		Logger: testLogger(t),
+		proxmox: upgradeProxmox{},
+		Cfg:     cfg,
+		Logger:  testLogger(t),
 	}
 
 	deps := &mockUpgradeDeps{
@@ -566,7 +569,7 @@ func TestRunUpgrade_SkipsNodeAlreadyAtVersion(t *testing.T) {
 func TestRunUpgrade_RerunRechecksNodeAlreadyAtTarget(t *testing.T) {
 	cfg := types.TestConfig()
 	cfg.AutoApprove = true
-	a := &App{Cfg: cfg, Logger: testLogger(t)}
+	a := &App{Cfg: cfg, Logger: testLogger(t), proxmox: upgradeProxmox{}}
 
 	deps := &mockUpgradeDeps{
 		nodeVersions: map[string]string{"192.168.1.41": "v1.13.4"},
@@ -594,8 +597,9 @@ func TestRunUpgrade_UpgradesNodeNotAtVersion(t *testing.T) {
 	cfg.AutoApprove = true
 
 	a := &App{
-		Cfg:    cfg,
-		Logger: testLogger(t),
+		proxmox: upgradeProxmox{},
+		Cfg:     cfg,
+		Logger:  testLogger(t),
 	}
 
 	deps := &mockUpgradeDeps{
@@ -621,8 +625,9 @@ func TestRunUpgrade_WorkerCordonsAndUncordons(t *testing.T) {
 	cfg.AutoApprove = true
 
 	a := &App{
-		Cfg:    cfg,
-		Logger: testLogger(t),
+		proxmox: upgradeProxmox{},
+		Cfg:     cfg,
+		Logger:  testLogger(t),
 	}
 
 	deps := &mockUpgradeDeps{
@@ -649,8 +654,9 @@ func TestRunUpgrade_AbortOnFirstNodeFailure(t *testing.T) {
 	cfg.AutoApprove = true
 
 	a := &App{
-		Cfg:    cfg,
-		Logger: testLogger(t),
+		proxmox: upgradeProxmox{},
+		Cfg:     cfg,
+		Logger:  testLogger(t),
 	}
 
 	deps := &mockUpgradeDeps{
@@ -704,7 +710,7 @@ func twoCPState() *types.ClusterState {
 func autoApproveApp(t *testing.T) *App {
 	cfg := types.TestConfig()
 	cfg.AutoApprove = true
-	return &App{Cfg: cfg, Logger: testLogger(t)}
+	return &App{Cfg: cfg, Logger: testLogger(t), proxmox: upgradeProxmox{}}
 }
 
 // TestRunUpgrade_WaitsForRebootIntoTarget verifies the run does not move on
@@ -876,6 +882,10 @@ type mockUpgradeDeps struct {
 
 	etcdIPs      []string
 	etcdExpected int
+
+	// moved and renamed say when another machine answers at an address, or holds
+	// the node name found there.
+	moved, renamed func(address string) bool
 }
 
 func (m *mockUpgradeDeps) NodeVersion(_ context.Context, ip net.IP) (string, error) {
@@ -962,6 +972,39 @@ func (m *mockUpgradeDeps) WaitForEtcdMembers(_ context.Context, ip net.IP, expec
 	return m.etcdErr
 }
 
+// upgradeProxmox holds the VMs of the upgrade tests, each with the system UUID
+// the machine at its usual address reports.
+type upgradeProxmox struct{}
+
+func (upgradeProxmox) VMUUID(_ context.Context, vmid int) (string, bool, error) {
+	addresses := map[int]string{201: "192.168.1.21", 202: "192.168.1.22", 203: "192.168.1.23",
+		301: "192.168.1.41", 302: "192.168.1.42"}
+	return "uuid-" + addresses[vmid], addresses[vmid] != "", nil
+}
+
+// machine is the system UUID answering at an address.
+func (m *mockUpgradeDeps) machine(key string) string {
+	if m.moved != nil && m.moved(key) {
+		return "uuid-another"
+	}
+	return "uuid-" + key
+}
+
+func (m *mockUpgradeDeps) SystemUUID(_ context.Context, ip net.IP) (string, error) {
+	return m.machine(ip.String()), nil
+}
+
+func (m *mockUpgradeDeps) NodeSystemUUIDs(context.Context) (map[string]string, error) {
+	uuids := map[string]string{}
+	for _, address := range []string{"192.168.1.21", "192.168.1.22", "192.168.1.23", "192.168.1.41", "192.168.1.42"} {
+		uuids["node-"+address] = "uuid-" + address
+		if m.renamed != nil && m.renamed(address) {
+			uuids["node-"+address] = "uuid-another"
+		}
+	}
+	return uuids, nil
+}
+
 func (m *mockUpgradeDeps) GetNodeNameByIP(_ context.Context, ip net.IP) (string, error) {
 	if m.nodeNameErr != nil {
 		return "", m.nodeNameErr
@@ -988,7 +1031,7 @@ func (m *mockUpgradeDeps) WaitForLonghornVolumesHealthy(_ context.Context, _ tim
 }
 
 func TestRunUpgrade_RejectsUnknownNodeIP(t *testing.T) {
-	a := &App{Cfg: types.TestConfig(), Logger: testLogger(t)}
+	a := &App{Cfg: types.TestConfig(), Logger: testLogger(t), proxmox: upgradeProxmox{}}
 	deployed := &types.ClusterState{
 		BootstrapCompleted: true,
 		ControlPlanes:      []types.NodeState{{VMID: 201, IP: net.ParseIP("192.168.1.21")}},
@@ -1005,4 +1048,58 @@ func TestRunUpgrade_RejectsUnknownNodeIP(t *testing.T) {
 			assert.Contains(t, err.Error(), "192.168.1.99")
 		})
 	}
+}
+
+func TestRunUpgrade_ActsOnlyOnTheProvenMachine(t *testing.T) {
+	always := func(string) bool { return true }
+	for name, tt := range map[string]struct {
+		arrange                      func(*mockUpgradeDeps)
+		upgrades, cordons, uncordons int
+		want                         string
+	}{
+		"another machine from the start": {
+			arrange: func(m *mockUpgradeDeps) { m.moved = always },
+			want:    "No node was changed",
+		},
+		"the node name is another machine": {
+			arrange: func(m *mockUpgradeDeps) { m.renamed = always },
+			want:    "nothing was changed on the node",
+		},
+		"the address changes hands while cordoning": {
+			arrange: func(m *mockUpgradeDeps) { m.moved = func(string) bool { return m.cordonCount > 0 } },
+			cordons: 1,
+			want:    "still cordoned",
+		},
+		"the address changes hands in the reboot": {
+			arrange:  func(m *mockUpgradeDeps) { m.moved = func(string) bool { return m.upgradeCount > 0 } },
+			upgrades: 1,
+			cordons:  1,
+			want:     "talops upgrade --image",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			deps := &mockUpgradeDeps{nodeVersions: map[string]string{"192.168.1.41": "v1.12.3"}}
+			tt.arrange(deps)
+
+			err := autoApproveApp(t).runUpgradeWithState(context.Background(), singleWorkerState(), nil, testTargetImage, deps)
+
+			require.ErrorContains(t, err, "cannot prove which machine this is")
+			assert.ErrorContains(t, err, tt.want)
+			assert.Equal(t, tt.upgrades, deps.upgradeCount, "upgrades")
+			assert.Equal(t, tt.cordons, deps.cordonCount, "cordons")
+			assert.Equal(t, tt.uncordons, deps.uncordonCount, "uncordons")
+		})
+	}
+}
+
+func TestRunUpgrade_VetsEveryNodeBeforeTheFirst(t *testing.T) {
+	deps := &mockUpgradeDeps{
+		nodeVersions: map[string]string{"192.168.1.21": "v1.12.3", "192.168.1.22": "v1.12.3"},
+		moved:        func(address string) bool { return address == "192.168.1.22" },
+	}
+
+	err := autoApproveApp(t).runUpgradeWithState(context.Background(), twoCPState(), nil, testTargetImage, deps)
+
+	require.ErrorContains(t, err, "VMID 202")
+	assert.Zero(t, deps.upgradeCount)
 }
