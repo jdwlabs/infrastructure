@@ -1426,7 +1426,7 @@ func TestCheckControlPlaneRemoval_UnprovenAbsenceIsRefused(t *testing.T) {
 	c.talos.members = etcdMembers("127.0.0.10", "127.0.0.11", "127.0.0.99")
 
 	_, err := checkControlPlaneRemoval(context.Background(), c.talos, recorded, []types.VMID{202})
-	require.ErrorContains(t, err, "not every member is accounted for")
+	require.ErrorContains(t, err, "match no recorded control plane")
 
 	recorded[2].IP = recorded[1].IP
 	_, err = checkControlPlaneRemoval(context.Background(), c.talos, recorded, []types.VMID{202})
