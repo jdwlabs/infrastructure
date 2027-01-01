@@ -623,3 +623,48 @@ the new size, with no chance to check.
 them from devbox2 (192.168.1.57), and keep the plan `-target`ed: it is what
 keeps a pending `haproxy-1` snippet replacement, and the dnsmasq rollout it
 arms, out of an apply that is only supposed to resize a VM.
+
+## First use on a live cluster
+
+Do one step at a time, and stop at anything not listed as expected.
+
+### Only looking
+
+1. For every node, compare `qm config <vmid>` (the `smbios1` line) on its Proxmox
+   host with `talosctl -n <address> get systeminformation -o yaml`.
+2. `kubectl get nodes`, `talosctl -n <every control plane> etcd status` and the
+   Longhorn volumes: all nodes Ready, every etcd member healthy, all volumes
+   healthy.
+3. Save an etcd snapshot and copy it to a second machine.
+4. `talops infra plan`: no changes. Stop at any update, delete or replace; even an
+   update can reboot several VMs at once, the load balancer included.
+5. `talops haproxy plan`: no drift.
+6. `talops reconcile --plan`: every node unchanged and reported as its VM. Stop at
+   BOOTSTRAP, Add, Remove or Update. Use `--plan`, not `--dry-run`: with a wrong
+   record, `--dry-run` can mark the cluster as started. It changes no node, but
+   rewrites local config files and pings the network from the Proxmox hosts.
+
+### First real run
+
+1. `talops reconcile`, only after a clean look. It changes no node, but writes the
+   load balancer config without asking, so check what is served through it.
+2. Leave `up` until that has gone well. Do not use `--auto-approve`,
+   `--force-reconfigure`, `--destroy-unrecorded-vms` or `--allow-failed-drain`.
+3. Try the first config change on one worker, with `reconcile --nodes`.
+
+### First upgrade
+
+1. Follow `docs/talos-upgrade.md`, one version step at a time: `talops` does not
+   stop a skipped version.
+2. Choose one worker that runs no stateful workload you cannot interrupt, and
+   drain it yourself first.
+3. `talops upgrade --plan --nodes <address> --image <installer of this step>`:
+   exactly one node. Always give both: without `--nodes` it takes every node, and
+   without `--image` the version in the tfvars.
+4. Run it without `--plan`, then check the node is Ready, not cordoned, has the
+   same extensions, and Longhorn is healthy.
+5. Then the rest, one per run, in the order the runbook gives.
+
+Stop and investigate at "cannot prove which machine this is", a quorum refusal, a
+node not Ready after 10 minutes, or an unhealthy volume. After "cannot prove", do
+not roll back or reset by that address.
