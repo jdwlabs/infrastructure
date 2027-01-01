@@ -2,6 +2,7 @@ package logging
 
 import (
 	"bytes"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -99,7 +100,7 @@ func TestNewConsoleEncoderConfig(t *testing.T) {
 func TestBuildTeeCore(t *testing.T) {
 	var consoleBuf, jsonBuf bytes.Buffer
 
-	core := buildTeeCore(zap.InfoLevel, true, &consoleBuf, &jsonBuf)
+	core := buildTeeCore(zap.InfoLevel, true, io.Discard, &consoleBuf, &jsonBuf)
 	if core == nil {
 		t.Fatal("buildTeeCore returned nil")
 	}
@@ -506,7 +507,7 @@ func TestRunSession_FullLifecycle(t *testing.T) {
 func TestKvEncoder_WithFieldsNoJSON(t *testing.T) {
 	var consoleBuf bytes.Buffer
 
-	core := buildTeeCore(zap.InfoLevel, true, &bytes.Buffer{}, &bytes.Buffer{})
+	core := buildTeeCore(zap.InfoLevel, true, io.Discard, &bytes.Buffer{}, &bytes.Buffer{})
 	// Build a single-sink core writing to our buffer so we can inspect output
 	consoleCfg := newConsoleEncoderConfig(true)
 	enc := &kvEncoder{inner: zapcore.NewConsoleEncoder(consoleCfg), noColor: true}
@@ -544,7 +545,7 @@ func TestKvEncoder_WithFieldsNoJSON(t *testing.T) {
 func TestBuildTeeCore_WithFieldsInJSON(t *testing.T) {
 	var consoleBuf, jsonBuf bytes.Buffer
 
-	core := buildTeeCore(zap.InfoLevel, true, &consoleBuf, &jsonBuf)
+	core := buildTeeCore(zap.InfoLevel, true, io.Discard, &consoleBuf, &jsonBuf)
 	logger := zap.New(core)
 
 	childLogger := logger.With(zap.Int("vmid", 200))

@@ -15,6 +15,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest"
 )
 
@@ -96,6 +98,46 @@ func TestCancelDoesNotReportALimitThatNeverPassed(t *testing.T) {
 	assert.ErrorContains(t, err, "ended by a signal")
 	assert.ErrorContains(t, err, "state lock may still be held")
 	assert.NotContains(t, err.Error(), "did not exit within")
+}
+
+// stuckLog is a log sink that takes nothing until released.
+type stuckLog struct{ release chan struct{} }
+
+func (s stuckLog) Write(p []byte) (int, error) {
+	<-s.release
+	return len(p), nil
+}
+
+func (s stuckLog) Sync() error { return nil }
+
+func TestBlockedLoggingStopsNeitherTheInterruptNorTheLimit(t *testing.T) {
+	setGrace(t, time.Second)
+	runner, dir := fakeProcess(t, `trap ': > interrupted' INT
+echo $$ > pid
+`+waitForever)
+	log := stuckLog{release: make(chan struct{})}
+	runner.logger = zap.New(zapcore.NewCore(zapcore.NewJSONEncoder(zap.NewProductionEncoderConfig()), log, zap.WarnLevel))
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- runner.Apply(ctx, "plan") }()
+	require.Eventually(t, func() bool {
+		_, err := os.Stat(filepath.Join(dir, "ready"))
+		return err == nil
+	}, 10*time.Second, 10*time.Millisecond)
+	data, err := os.ReadFile(filepath.Join(dir, "pid"))
+	require.NoError(t, err)
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = syscall.Kill(-pid, syscall.SIGKILL) })
+
+	cancel()
+
+	assert.Eventually(t, func() bool {
+		_, err := os.Stat(filepath.Join(dir, "interrupted"))
+		return err == nil && syscall.Kill(pid, 0) != nil
+	}, 5*time.Second, 20*time.Millisecond, "terraform was not interrupted and then killed")
+	close(log.release)
+	assert.ErrorContains(t, <-done, "was killed")
 }
 
 func TestCancelLeavesNoChildProcess(t *testing.T) {

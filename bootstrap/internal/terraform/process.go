@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"go.uber.org/zap"
+
+	"github.com/jdwlabs/infrastructure/bootstrap/internal/logging"
 )
 
 // stopGrace is how long an interrupted command that holds the state lock gets to
@@ -29,6 +31,7 @@ type tfCmd struct {
 	logger      *zap.Logger
 	locks       bool
 	cancelledAt time.Time
+	warned      chan struct{}
 }
 
 // command builds an exec.Cmd rooted in the terraform directory
@@ -45,9 +48,16 @@ func (r *Runner) command(ctx context.Context, args ...string) *tfCmd {
 	isolate(cmd)
 	cmd.Cancel = func() error {
 		c.cancelledAt = time.Now()
-		r.logger.Warn("stopping terraform and waiting for it to exit; leave it running",
-			zap.String("command", c.name), zap.Duration("killed_after", cmd.WaitDelay))
-		return interrupt(cmd.Process)
+		err := interrupt(cmd.Process)
+		logging.StopWaitingForTerminal()
+		// WaitDelay starts only once this returns, so it must not log itself.
+		c.warned = make(chan struct{})
+		go func() {
+			defer close(c.warned)
+			r.logger.Warn("stopping terraform and waiting for it to exit; leave it running",
+				zap.String("command", c.name), zap.Duration("killed_after", cmd.WaitDelay))
+		}()
+		return err
 	}
 	return c
 }
@@ -70,6 +80,7 @@ func (c *tfCmd) finish(err error) error {
 		return err
 	}
 	killTree(c.Process)
+	<-c.warned
 
 	var outcome string
 	switch {
