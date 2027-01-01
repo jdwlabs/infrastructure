@@ -275,6 +275,9 @@ func (app *App) removeDepartingNodes(
 		return err
 	}
 
+	// Taken before the record shrinks: a node whose deletion failed is still listed.
+	recorded := recordedAddresses(deployed)
+
 	// Remove workers
 	for _, vmid := range plan.RemoveWorkers {
 		if err := ctx.Err(); err != nil {
@@ -290,7 +293,7 @@ func (app *App) removeDepartingNodes(
 		}
 
 		if nodeIP != nil {
-			if err := app.removeNodeFromCluster(ctx, k8sClient, nodes, vmid, nodeIP, nil); err != nil {
+			if err := app.removeNodeFromCluster(ctx, k8sClient, nodes, vmid, nodeIP, recorded, nil); err != nil {
 				return err
 			}
 		}
@@ -322,7 +325,7 @@ func (app *App) removeDepartingNodes(
 			quorum := func(ctx context.Context) (controlPlaneRemoval, error) {
 				return checkControlPlaneRemoval(ctx, nodes, deployed.ControlPlanes, plan.RemoveControlPlanes[i:])
 			}
-			if err := app.removeNodeFromCluster(ctx, k8sClient, nodes, vmid, nodeIP, quorum); err != nil {
+			if err := app.removeNodeFromCluster(ctx, k8sClient, nodes, vmid, nodeIP, recorded, quorum); err != nil {
 				return err
 			}
 		}
@@ -353,6 +356,8 @@ func (app *App) removeNodeFromCluster(
 	talosClient removalTalos,
 	vmid types.VMID,
 	nodeIP net.IP,
+	// recorded holds the address of every node in the record, this one included.
+	recorded []net.IP,
 	// quorum is nil for workers. It refuses a removal that would cost etcd its
 	// quorum, and names the control plane to carry it out through.
 	quorum func(context.Context) (controlPlaneRemoval, error),
@@ -364,9 +369,9 @@ func (app *App) removeNodeFromCluster(
 		}
 	}
 
-	nodeName, drainErr := k8sClient.GetNodeNameByIP(ctx, nodeIP)
+	nodeName, drainErr := k8sClient.NodeToDrain(ctx, nodeIP, recorded)
 	switch {
-	case errors.Is(drainErr, kubectl.ErrNodeNotFound):
+	case errors.Is(drainErr, kubectl.ErrNodeGone):
 		// As after a run that stopped before it could record the removal.
 		app.Logger.Warn("node is not in Kubernetes, nothing to drain", zap.Int("vmid", int(vmid)))
 		drainErr = nil
@@ -423,6 +428,18 @@ func (app *App) removeNodeFromCluster(
 		}
 	}
 	return nil
+}
+
+func recordedAddresses(deployed *types.ClusterState) []net.IP {
+	var addresses []net.IP
+	for _, nodes := range [][]types.NodeState{deployed.Workers, deployed.ControlPlanes} {
+		for _, node := range nodes {
+			if node.IP != nil {
+				addresses = append(addresses, node.IP)
+			}
+		}
+	}
+	return addresses
 }
 
 // RunPruneNodes deletes NotReady K8s node objects that are not in the desired
@@ -723,8 +740,8 @@ func (app *App) drainAllNodes(ctx context.Context) error {
 			failCount++
 			continue
 		}
-		nodeName, err := k8sClient.GetNodeNameByIP(ctx, node.IP)
-		if errors.Is(err, kubectl.ErrNodeNotFound) {
+		nodeName, err := k8sClient.NodeToDrain(ctx, node.IP, recordedAddresses(deployed))
+		if errors.Is(err, kubectl.ErrNodeGone) {
 			app.Logger.Warn("node is not in Kubernetes, nothing to drain", zap.Int("vmid", int(node.VMID)))
 			continue
 		}
