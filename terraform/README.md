@@ -388,6 +388,12 @@ tells a mixed-up address from the right one, not a server that lies about itself
 A node that is off therefore stops a `reconcile` that has a new config for it:
 start its VM, or take it out of the tfvars.
 
+`upgrade` vets every node of its run before it touches the first, then each one
+again before the cordon, before the upgrade, after the reboot and before the
+uncordon: the machine at the address, and the Kubernetes node of the name it acts
+on, must both be the VM. A failure names the nodes already upgraded and says
+whether one is left cordoned.
+
 ### Failed drains
 
 A node counts as drained without a drain only if it is not listed at all: every

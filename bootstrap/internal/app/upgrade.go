@@ -43,6 +43,8 @@ type upgradeDeps interface {
 	CordonNode(ctx context.Context, nodeName string) error
 	UncordonNode(ctx context.Context, nodeName string) error
 	WaitForLonghornVolumesHealthy(ctx context.Context, d time.Duration) error
+	SystemUUID(ctx context.Context, ip net.IP) (string, error)
+	NodeSystemUUIDs(ctx context.Context) (map[string]string, error)
 }
 
 // realUpgradeDeps wires real talos.Client + kubectl.Client to the upgradeDeps interface.
@@ -85,6 +87,38 @@ func (r *realUpgradeDeps) UncordonNode(ctx context.Context, nodeName string) err
 
 func (r *realUpgradeDeps) WaitForLonghornVolumesHealthy(ctx context.Context, d time.Duration) error {
 	return r.kubectl.WaitForLonghornVolumesHealthy(ctx, d)
+}
+
+func (r *realUpgradeDeps) SystemUUID(ctx context.Context, ip net.IP) (string, error) {
+	return r.talos.SystemUUID(ctx, ip)
+}
+
+func (r *realUpgradeDeps) NodeSystemUUIDs(ctx context.Context) (map[string]string, error) {
+	return r.kubectl.NodeSystemUUIDs(ctx)
+}
+
+// proveUpgradeNode refuses to go on unless the machine at the node's address is
+// its VM and, once there is a node name to act on, so is the node of that name.
+func (app *App) proveUpgradeNode(ctx context.Context, deps upgradeDeps, entry upgradeNodeEntry, nodeName string) error {
+	if err := app.proveMachine(ctx, entry.VMID, entry.IP, deps.SystemUUID); err != nil {
+		return unproven(err, entry.VMID, entry.IP)
+	}
+	if nodeName == "" {
+		return nil
+	}
+	machine, err := deps.SystemUUID(ctx, entry.IP)
+	if err != nil {
+		return unproven(err, entry.VMID, entry.IP)
+	}
+	nodes, err := deps.NodeSystemUUIDs(ctx)
+	if err != nil {
+		return unproven(fmt.Errorf("the system UUID of node %s could not be read: %w", nodeName, err), entry.VMID, entry.IP)
+	}
+	if !strings.EqualFold(nodes[nodeName], machine) {
+		return unproven(fmt.Errorf("node %s is not that machine: system UUID %q, the VM has %q",
+			nodeName, nodes[nodeName], machine), entry.VMID, entry.IP)
+	}
+	return nil
 }
 
 // RunUpgrade is the entry point for `talops upgrade`.
@@ -183,15 +217,33 @@ func (app *App) runUpgradeWithState(ctx context.Context, deployed *types.Cluster
 		}
 	}
 
+	again := fmt.Sprintf("talops upgrade --image %s", targetImage)
+	if len(nodeFilter) > 0 {
+		again += " with the same --nodes"
+	}
+	// Every node of the run is vetted before the first one is touched.
+	for _, entry := range plan {
+		if err := app.proveUpgradeNode(ctx, deps, entry, ""); err != nil {
+			return fmt.Errorf("%w\nNo node was changed. %s, then run `%s` again",
+				err, identityCheck(entry.VMID, entry.IP), again)
+		}
+	}
+
+	var done []types.VMID
 	for _, entry := range plan {
 		if err := app.upgradeOneNode(ctx, entry, target, deployed, deps); err != nil {
 			if app.Session != nil && app.Session.AuditLog != nil {
 				app.Session.AuditLog.WriteEntry("UPGRADE-END", fmt.Sprintf("cluster=%s status=failed node=%s error=%v",
 					cfg.ClusterName, entry.IP, err))
 			}
-			return fmt.Errorf("upgrade node %s (VMID %d) failed: %w",
-				entry.IP, entry.VMID, err)
+			err = fmt.Errorf("upgrade node %s (VMID %d) failed: %w", entry.IP, entry.VMID, err)
+			if errors.Is(err, errIdentity) {
+				err = fmt.Errorf("%w\nUpgraded and checked before it: VMIDs %v. %s, then run `%s` again",
+					err, done, identityCheck(entry.VMID, entry.IP), again)
+			}
+			return err
 		}
+		done = append(done, entry.VMID)
 	}
 
 	if app.Session != nil && app.Session.AuditLog != nil {
@@ -230,6 +282,9 @@ func (app *App) upgradeOneNode(ctx context.Context, entry upgradeNodeEntry, targ
 	// A node already at the target skips only the reboot: a rerun after a failed
 	// post-upgrade gate must re-check it, or the next node is upgraded on a
 	// cluster that never proved healthy.
+	if err := app.proveUpgradeNode(ctx, deps, entry, ""); err != nil {
+		return err
+	}
 	current, err := readNodeInstall(ctx, deps, entry.IP)
 	if err != nil {
 		return fmt.Errorf("cannot tell what %s is running, so it was left untouched: %w", entry.IP, err)
@@ -272,16 +327,31 @@ func (app *App) upgradeOneNode(ctx context.Context, entry upgradeNodeEntry, targ
 	if !alreadyAtTarget {
 		// Workers are cordoned so no new workloads land on them before the reboot.
 		if entry.Role == types.RoleWorker {
+			if err := app.proveUpgradeNode(ctx, deps, entry, nodeName); err != nil {
+				return err
+			}
 			if err := deps.CordonNode(ctx, nodeName); err != nil {
 				return fmt.Errorf("cordon worker %s: %w", nodeName, err)
 			}
 		}
 
+		if err := app.proveUpgradeNode(ctx, deps, entry, nodeName); err != nil {
+			if entry.Role == types.RoleWorker {
+				advice = fmt.Sprintf("the node was not upgraded but is still cordoned: once it is proven, "+
+					"`kubectl --context %s uncordon %s`", app.Cfg.ClusterName, nodeName)
+			}
+			return err
+		}
 		if err := deps.Upgrade(ctx, entry.IP, targetImage); err != nil {
 			advice = "the upgrade request failed and may not have reached the node: check it, " +
 				"and use `talosctl rollback` only if its version, schematic or installer marker changed from " + before
 			if entry.Role == types.RoleWorker {
-				_ = deps.UncordonNode(ctx, nodeName)
+				if proofErr := app.proveUpgradeNode(ctx, deps, entry, nodeName); proofErr != nil {
+					log.Warn("leaving the node cordoned", zap.Error(proofErr))
+					advice += fmt.Sprintf("; node %s is still cordoned", nodeName)
+				} else {
+					_ = deps.UncordonNode(ctx, nodeName)
+				}
 			}
 			return fmt.Errorf("trigger upgrade: %w", err)
 		}
@@ -300,6 +370,12 @@ func (app *App) upgradeOneNode(ctx context.Context, entry upgradeNodeEntry, targ
 		advice = "use `talosctl rollback` on that node if needed"
 	}
 
+	// The reboot is where an address is most likely to change hands, and what
+	// answers now is what the health checks would pass.
+	if err := app.proveUpgradeNode(ctx, deps, entry, ""); err != nil {
+		return err
+	}
+
 	// Control planes additionally need etcd to recover. A member list served
 	// by the upgraded node itself needs its etcd up and in quorum; a peer would
 	// answer while this member is still down.
@@ -315,6 +391,11 @@ func (app *App) upgradeOneNode(ctx context.Context, entry upgradeNodeEntry, targ
 
 	// Workers: uncordon and then wait for Longhorn to heal before the next worker.
 	if entry.Role == types.RoleWorker {
+		if err := app.proveUpgradeNode(ctx, deps, entry, nodeName); err != nil {
+			advice = fmt.Sprintf("the node is still cordoned: once it is proven, "+
+				"`kubectl --context %s uncordon %s`", app.Cfg.ClusterName, nodeName)
+			return err
+		}
 		if err := deps.UncordonNode(ctx, nodeName); err != nil {
 			return fmt.Errorf("uncordon worker %s: %w", nodeName, err)
 		}
