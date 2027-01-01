@@ -145,27 +145,34 @@ func checkControlPlaneRemoval(
 			"Bring one back and run again", errors.Join(failures...))
 	}
 
-	// A departing control plane missing from the list is only taken as removed
-	// when every member is one that stays. Otherwise it may be a member under
-	// an address the record no longer has.
-	unaccounted := slices.ContainsFunc(members, func(member talos.EtcdMember) bool {
-		return !slices.ContainsFunc(staying, func(cp types.NodeState) bool {
-			_, ok := talos.FindEtcdMember([]talos.EtcdMember{member}, cp.IP)
-			return ok
-		})
-	})
-	removal.gone = make(map[types.VMID]bool)
 	for _, cp := range leaving {
 		if slices.ContainsFunc(staying, func(other types.NodeState) bool { return other.IP.Equal(cp.IP) }) {
-			return refuse("VMID %d is recorded with the address of a control plane that stays", cp.VMID)
+			return refuse("VMID %d is recorded with the address of a control plane that stays; correct the record and run again", cp.VMID)
 		}
-		if _, ok := talos.FindEtcdMember(members, cp.IP); ok {
-			continue
+	}
+
+	// A member the record does not have makes the count wrong, and may be a
+	// control plane under an address the record no longer has.
+	var unknown []string
+	for _, member := range members {
+		if !slices.ContainsFunc(recorded, func(cp types.NodeState) bool {
+			_, ok := talos.FindEtcdMember([]talos.EtcdMember{member}, cp.IP)
+			return ok
+		}) {
+			unknown = append(unknown, fmt.Sprintf("%d (%s)", member.ID, strings.TrimSpace(member.Hostname+" "+strings.Join(member.PeerURLs, " "))))
 		}
-		if unaccounted {
-			return refuse("VMID %d is not among the etcd members by its recorded address, and not every member is accounted for", cp.VMID)
+	}
+	if len(unknown) > 0 {
+		return refuse("etcd has members that match no recorded control plane: %s. "+
+			"Remove a stale one (`talosctl -n %s etcd remove-member <id>`) or correct the address in the record, then run again",
+			strings.Join(unknown, ", "), removal.endpoint)
+	}
+
+	removal.gone = make(map[types.VMID]bool)
+	for _, cp := range leaving {
+		if _, ok := talos.FindEtcdMember(members, cp.IP); !ok {
+			removal.gone[cp.VMID] = true
 		}
-		removal.gone[cp.VMID] = true
 	}
 
 	// A member answers only if the node at its address says it is that member.
