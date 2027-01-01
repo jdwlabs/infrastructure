@@ -1,0 +1,131 @@
+//go:build !windows
+
+package terraform
+
+import (
+	"context"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/zap/zaptest"
+)
+
+// fakeProcess puts a shell script on PATH as terraform. It runs in the returned
+// directory and marks itself ready once its traps are set.
+func fakeProcess(t *testing.T, script string) (*Runner, string) {
+	t.Helper()
+	bin, dir := t.TempDir(), t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "terraform"), []byte("#!/bin/sh\n"+script), 0755))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	runner := NewRunner(dir, zaptest.NewLogger(t))
+	runner.SetOutput(io.Discard)
+	return runner, dir
+}
+
+func setGrace(t *testing.T, d time.Duration) {
+	t.Helper()
+	locked, read := stopGrace, readStopGrace
+	stopGrace, readStopGrace = d, d
+	t.Cleanup(func() { stopGrace, readStopGrace = locked, read })
+}
+
+// cancelOnceReady starts call and cancels it when the fake is ready.
+func cancelOnceReady(t *testing.T, dir string, call func(context.Context) error) error {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- call(ctx) }()
+	require.Eventually(t, func() bool {
+		_, err := os.Stat(filepath.Join(dir, "ready"))
+		return err == nil
+	}, 10*time.Second, 10*time.Millisecond)
+	cancel()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(30 * time.Second):
+		t.Fatal("terraform was never stopped")
+		return nil
+	}
+}
+
+const waitForever = ": > ready\nwhile :; do sleep 0.05; done\n"
+
+func TestCancelInterruptsAndWaitsForAnOrderlyExit(t *testing.T) {
+	runner, dir := fakeProcess(t, `trap 'sleep 1; : > state-written; exit 1' INT
+`+waitForever)
+
+	err := cancelOnceReady(t, dir, func(ctx context.Context) error { return runner.Apply(ctx, "plan") })
+
+	require.ErrorIs(t, err, context.Canceled)
+	assert.FileExists(t, filepath.Join(dir, "state-written"))
+	assert.ErrorContains(t, err, "exited by itself")
+}
+
+func TestCancelKillsAHangingTerraformAfterTheLimit(t *testing.T) {
+	setGrace(t, time.Second)
+	runner, dir := fakeProcess(t, `trap ': > interrupted' INT
+`+waitForever)
+
+	started := time.Now()
+	err := cancelOnceReady(t, dir, func(ctx context.Context) error { return runner.Destroy(ctx) })
+
+	require.ErrorIs(t, err, context.Canceled)
+	assert.GreaterOrEqual(t, time.Since(started), time.Second)
+	assert.FileExists(t, filepath.Join(dir, "interrupted"))
+	assert.ErrorContains(t, err, "was killed")
+	assert.ErrorContains(t, err, "state lock may still be held")
+}
+
+func TestCancelLeavesNoChildProcess(t *testing.T) {
+	setGrace(t, time.Second)
+	// A provider plugin: a child that ignores the interrupt.
+	runner, dir := fakeProcess(t, `trap 'exit 1' INT
+sleep 60 >/dev/null 2>&1 &
+echo $! > child
+`+waitForever)
+
+	err := cancelOnceReady(t, dir, func(ctx context.Context) error { return runner.Apply(ctx, "plan") })
+	require.Error(t, err)
+
+	data, err := os.ReadFile(filepath.Join(dir, "child"))
+	require.NoError(t, err)
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+	assert.Eventually(t, func() bool { return syscall.Kill(pid, 0) != nil }, 5*time.Second, 20*time.Millisecond,
+		"child process outlived the cancelled run")
+}
+
+func TestTerraformIsOutOfTheTerminalProcessGroup(t *testing.T) {
+	runner, dir := fakeProcess(t, "ps -o pgid= $$ > pgid\n")
+	require.NoError(t, runner.Apply(context.Background(), "plan"))
+
+	data, err := os.ReadFile(filepath.Join(dir, "pgid"))
+	require.NoError(t, err)
+	assert.NotEqual(t, strconv.Itoa(syscall.Getpgrp()), strings.TrimSpace(string(data)))
+}
+
+func TestApplyWithRetryDoesNotRetryACancelledApply(t *testing.T) {
+	runner, dir := fakeProcess(t, `trap 'exit 1' INT
+echo run >> runs
+`+waitForever)
+
+	err := cancelOnceReady(t, dir, func(ctx context.Context) error {
+		return runner.ApplyWithRetry(ctx, "plan", 3, time.Millisecond)
+	})
+
+	assert.ErrorContains(t, err, "the rest was not done")
+	data, readErr := os.ReadFile(filepath.Join(dir, "runs"))
+	require.NoError(t, readErr)
+	assert.Equal(t, "run\n", string(data))
+}
