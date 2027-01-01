@@ -273,7 +273,7 @@ type destroyOptions struct {
 	// with nothing to destroy then contradicts it and is an error.
 	clusterRecorded bool
 	// recorded lists the VMIDs in the bootstrap record. A strict destroy
-	// refuses a state whose VMs differ from it, unless allowUnrecorded.
+	// refuses a state or plan with a VM not among them, unless allowUnrecorded.
 	recorded        []types.VMID
 	record          *types.ClusterState
 	allowUnrecorded bool
@@ -330,36 +330,52 @@ func deletedTalosVMs(plan *terraform.PlanOutput) (map[types.VMID]types.Role, err
 
 // checkRecordedVMs refuses to destroy VMs the bootstrap record does not
 // account for: the record is how a wrong or foreign state is told apart from
-// the cluster being torn down.
+// the cluster being torn down. Recorded VMs the state no longer lists only warn,
+// since that is what a destroy that stopped part way leaves.
 func (app *App) checkRecordedVMs(ctx context.Context, runner *terraform.Runner, resources int, opts destroyOptions) error {
 	stateOutput, err := runner.ShowStateJSON(ctx)
 	if err != nil {
 		return fmt.Errorf("read the VMs in state: %w", err)
 	}
-	var inState, pending []types.VMID
+	var inState, pending, unrecorded []types.VMID
 	for _, target := range opts.targets {
 		role := types.RoleWorker
 		if target == controlPlaneResource {
 			role = types.RoleControlPlane
 		}
 		for _, vm := range vmsToStop(stateOutput, []string{target}) {
-			if vmid := types.VMID(vm.id); removedAwaitingDelete(opts.record, vmid, role) {
+			vmid := types.VMID(vm.id)
+			switch {
+			case removedAwaitingDelete(opts.record, vmid, role):
 				pending = append(pending, vmid)
-			} else {
-				inState = append(inState, vmid)
+				continue
+			case !slices.Contains(opts.recorded, vmid):
+				unrecorded = append(unrecorded, vmid)
 			}
+			inState = append(inState, vmid)
 		}
 	}
 	app.printPendingDeletions(pending)
-	recorded := slices.Clone(opts.recorded)
-	slices.Sort(inState)
-	slices.Sort(recorded)
-	if len(inState)+len(pending) == resources && slices.Equal(inState, recorded) {
+	recorded := slices.Sorted(slices.Values(opts.recorded))
+	all := slices.Sorted(slices.Values(slices.Concat(inState, pending)))
+
+	// A VM without a readable VMID could not be matched with the record.
+	if len(unrecorded) == 0 && len(all) == resources {
+		var gone []types.VMID
+		for _, vmid := range recorded {
+			if !slices.Contains(all, vmid) {
+				gone = append(gone, vmid)
+			}
+		}
+		if len(gone) > 0 {
+			_, _ = fmt.Fprintf(app.Session.Console, "\nWARNING: the bootstrap record lists VMID(s) %v, which Terraform state no longer holds. "+
+				"They are not destroyed by this run: if any still exists in Proxmox, remove it by hand.\n", gone)
+		}
 		return nil
 	}
 
 	mismatch := fmt.Sprintf("terraform state holds %d Talos VM(s) with VMIDs %v, but the bootstrap record of cluster %q lists %v",
-		resources, slices.Sorted(slices.Values(slices.Concat(inState, pending))), app.Cfg.ClusterName, recorded)
+		resources, all, app.Cfg.ClusterName, recorded)
 	if !opts.allowUnrecorded {
 		return fmt.Errorf("%s: check that this is the right cluster and state. "+
 			"To destroy them anyway, such as the leftovers of a failed bootstrap, pass --destroy-unrecorded-vms", mismatch)
@@ -367,6 +383,27 @@ func (app *App) checkRecordedVMs(ctx context.Context, runner *terraform.Runner, 
 	app.Logger.Warn("destroying VMs the bootstrap record does not account for; unrecorded nodes are not drained",
 		zap.String("mismatch", mismatch))
 	return nil
+}
+
+// checkPlannedVMs holds the destroy plan to the record too: the state may have
+// changed since it was read, and the plan is what gets applied.
+func (app *App) checkPlannedVMs(plan *terraform.PlanOutput, opts destroyOptions) error {
+	deleted, err := deletedTalosVMs(plan)
+	if err != nil {
+		return err
+	}
+	var unrecorded []types.VMID
+	for vmid, role := range deleted {
+		if !slices.Contains(opts.recorded, vmid) && !removedAwaitingDelete(opts.record, vmid, role) {
+			unrecorded = append(unrecorded, vmid)
+		}
+	}
+	if len(unrecorded) == 0 || opts.allowUnrecorded {
+		return nil
+	}
+	slices.Sort(unrecorded)
+	return fmt.Errorf("destroy plan deletes Talos VM(s) %v that the bootstrap record of cluster %q does not list; "+
+		"nothing was destroyed", unrecorded, app.Cfg.ClusterName)
 }
 
 // printPreDestroyChecklist reminds the operator what a configured cluster needs
@@ -491,6 +528,11 @@ func (app *App) destroyInfra(ctx context.Context, tfDir string, opts destroyOpti
 			return false, fmt.Errorf("destroy plan deletes nothing, though the state lists %d resource(s)", len(resources))
 		}
 		toDestroy = deletions
+		if opts.strict {
+			if err := app.checkPlannedVMs(planOutput, opts); err != nil {
+				return false, err
+			}
+		}
 	}
 
 	app.Logger.Warn("will destroy resources", zap.Int("count", len(toDestroy)))

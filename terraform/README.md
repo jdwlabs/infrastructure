@@ -197,10 +197,12 @@ disks. `talops down --dry-run` stops after the plan. `down` also stops, with no
 node touched, if:
 
 - the plan reaches anything but those VMs
-- the VMIDs in the state differ from the bootstrap record, an empty record
-  included. To destroy them anyway, such as the leftovers of a failed bootstrap,
-  pass `--destroy-unrecorded-vms`; `--force` and `--auto-approve` do not imply it.
-  A node already removed whose VM still exists is not a difference (see below)
+- the state or the plan holds a VM the bootstrap record does not list, an empty
+  record included. To destroy them anyway, such as the leftovers of a failed
+  bootstrap, pass `--destroy-unrecorded-vms`; `--force` and `--auto-approve` do
+  not imply it. A node already removed whose VM still exists is not such a VM
+  (see below). A recorded VM the state no longer holds, as after a destroy that
+  stopped part way, only warns: `down` destroys the rest
 - `--cluster` names another cluster than `cluster_name` in the tfvars
 - the state lists no Talos VM while the record still describes a cluster
 
