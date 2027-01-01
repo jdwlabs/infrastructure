@@ -220,7 +220,8 @@ interrupts Terraform and waits for it to exit, so Terraform can finish the
 operations in flight, write the state and release the lock. Leave it running: on
 Linux and macOS, pressing Ctrl-C again does nothing. Under `nohup`, closing the
 terminal leaves the run going. If the terminal closes, or Ctrl-C also stops a
-`tee` that `talops` is piped into, the output is lost there but still written to
+`tee` that `talops` is piped into, or the output goes to a pager that has
+stopped reading, the output is lost there but still written to
 `console.log` in the run's log directory, which is where to read how it ended
 (`SUMMARY.txt` next to it has the same as the run's error):
 

@@ -4,6 +4,7 @@ package cmd
 
 import (
 	"bufio"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -188,6 +189,60 @@ func TestCtrlCThatAlsoStopsTeeLetsTerraformFinish(t *testing.T) {
 
 	assert.Equal(t, "interrupted", state)
 	assert.Contains(t, console, "finishing 4")
+}
+
+// chattyTerraform prints more than a pipe holds before it writes the state.
+const chattyTerraform = `#!/bin/sh
+stop=0
+trap 'stop=1' INT
+: > ready
+while [ $stop = 0 ]; do sleep 0.05; done
+i=0
+while [ $i -lt 3000 ]; do
+	echo "finishing $i ................................................................"
+	i=$((i + 1))
+done
+echo interrupted > state
+exit 1
+`
+
+func TestAReaderThatNeverReadsDoesNotStallAStoppedRun(t *testing.T) {
+	bin, dir := t.TempDir(), t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "terraform"), []byte(chattyTerraform), 0755))
+	cmd := exec.Command(os.Args[0], "-test.run=^TestApplyHelperProcess$")
+	cmd.Env = append(os.Environ(), "GO_APPLY_HELPER_DIR="+dir, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	// Held open and never read.
+	stderr, err := cmd.StderrPipe()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = stderr.Close() })
+	require.NoError(t, cmd.Start())
+	t.Cleanup(func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) })
+	require.Eventually(t, func() bool {
+		_, err := os.Stat(filepath.Join(dir, "ready"))
+		return err == nil
+	}, 20*time.Second, 10*time.Millisecond)
+
+	require.NoError(t, syscall.Kill(-cmd.Process.Pid, syscall.SIGINT))
+
+	done := make(chan error, 1)
+	go func() {
+		state, err := cmd.Process.Wait()
+		if err == nil && !state.Success() {
+			err = errors.New(state.String())
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		assert.NoError(t, err)
+	case <-time.After(30 * time.Second):
+		t.Fatal("talops did not end")
+	}
+	assert.FileExists(t, filepath.Join(dir, "state"))
+	logged := consoleLog(t, dir)
+	assert.Contains(t, logged, "finishing 2999")
+	assert.Contains(t, logged, "terraform apply was interrupted")
 }
 
 func TestHangupUnderNohupLeavesTheRunGoing(t *testing.T) {
