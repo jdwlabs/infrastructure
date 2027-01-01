@@ -112,7 +112,14 @@ func filterTargets(addresses, targets []string) []string {
 }
 
 func (app *App) RunInfraDeploy(ctx context.Context, tfDir string, skipPlan bool) error {
-	_, err := app.deployInfra(ctx, tfDir, skipPlan, app.checkDestroyedControlPlanes)
+	app.touched = nil
+	_, err := app.deployInfra(ctx, tfDir, skipPlan, app.checkDestroyedNodes)
+	if err != nil {
+		app.printRemovalRecovery("talops infra deploy")
+	} else if len(app.touched) > 0 {
+		_, _ = fmt.Fprintln(app.Session.Console, "\nThe replaced worker was removed from the cluster. "+
+			"Configure its new VM with:\n  talops reconcile")
+	}
 	return err
 }
 

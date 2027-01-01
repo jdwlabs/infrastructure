@@ -320,6 +320,27 @@ Generated hostnames differ between servers, so afterwards look with
 `talosctl -n <a running control plane> etcd remove-member <id>`. Never remove one
 that `etcd status` of a running server reports.
 
+### Replaced workers
+
+A replaced worker takes its disks, and the Longhorn copies on them, with it. So
+`up` and `infra deploy` apply a plan that replaces one worker at most, and remove
+that one first as they would a departing node: prove it, drain it, delete it and
+reset it. `--allow-failed-drain` and `--drain-timeout` work the same. The
+`reconcile` that `up` runs then configures the new VM; after `infra deploy` run
+`talops reconcile`. Wait for the Longhorn volumes to be healthy before the next
+one.
+
+A plan that replaces more than one worker is refused. If one change replaces them
+all and cannot be split, do one worker at a time by hand:
+
+1. `kubectl drain <node> --ignore-daemonsets --delete-emptydir-data`
+2. `terraform apply -target='<address of that worker>'`
+3. `talosctl -n <its new address> apply-config --insecure \
+   --file clusters/<cluster>/nodes/node-worker-<vmid>.yaml`, having compared
+   `qm config <vmid>` with `talosctl -n <its new address> get systeminformation
+   --insecure`
+4. Wait for the node to be Ready, `kubectl uncordon` it, and wait for Longhorn.
+
 ### Lost etcd quorum
 
 With a majority of the control planes dead, etcd has no leader and `talops`

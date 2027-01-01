@@ -278,8 +278,9 @@ func infraDeployCmd(a *app.App) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "deploy",
 		Short: "Deploy or update cluster infrastructure",
-		Long: `Plan the infrastructure with Terraform and apply it. No node is drained or
-removed from the cluster; use 'talops up' to take nodes out.
+		Long: `Plan the infrastructure with Terraform and apply it. Use 'talops up' to take
+nodes out of the cluster. A plan may replace one worker of a bootstrapped
+cluster, which is drained and removed first; 'talops reconcile' then adds it.
 
 A plan that destroys or replaces a control plane VM of a bootstrapped cluster
 is refused unless etcd keeps its quorum without that member.`,
@@ -297,7 +298,8 @@ is refused unless etcd keeps its quorum without that member.`,
 
 	cmd.Flags().BoolVar(&skipPlan, "skip-plan", false, "Skip detailed plan summary")
 	cmd.Flags().BoolVar(&a.Cfg.DestroyUnrecordedVMs, "destroy-unrecorded-vms", false,
-		"Apply a plan that deletes control plane VMs the bootstrap record does not list (not implied by --auto-approve)")
+		"Apply a plan that deletes control planes or replaces workers the bootstrap record does not list (not implied by --auto-approve)")
+	allowFailedDrainFlag(cmd, a)
 
 	return cmd
 }

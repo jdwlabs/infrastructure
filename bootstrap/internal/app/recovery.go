@@ -210,9 +210,9 @@ func (app *App) printRemovalRecovery(again string) {
 		}
 	}
 
-	// `up` has yet to delete the VMs; `reconcile` is done with a node once the
+	// `up` and `infra deploy` have yet to delete the VMs; `reconcile` is done with a node once the
 	// record has dropped it.
-	unfinished := again == "talops up" || slices.ContainsFunc(app.touched, func(n touchedNode) bool {
+	unfinished := again != "talops reconcile" || slices.ContainsFunc(app.touched, func(n touchedNode) bool {
 		return n.taken() && !n.saved
 	})
 	if unfinished {

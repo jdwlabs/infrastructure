@@ -655,6 +655,9 @@ five Proxmox nodes without copying data — this is the key benefit over the per
 10. Update HAProxy config
 ```
 
+A worker that stays in the tfvars but whose VM the plan replaces goes the same
+way, one per run at most, and `reconcile` then adds its new VM.
+
 ### 4. Control Plane Replacement (Safe Removal)
 
 ```
