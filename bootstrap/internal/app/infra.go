@@ -612,6 +612,9 @@ func (app *App) RunInfraPlan(ctx context.Context, tfDir string) error {
 	}
 
 	runner := terraform.NewRunner(tfDir, app.Logger)
+	if app.Session != nil {
+		runner.SetOutput(app.Session.Console)
+	}
 
 	// Init
 	terraformDir := filepath.Join(tfDir, ".terraform")
