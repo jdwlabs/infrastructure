@@ -221,7 +221,8 @@ operations in flight, write the state and release the lock. Leave it running: on
 Linux and macOS, pressing Ctrl-C again does nothing. Under `nohup`, closing the
 terminal leaves the run going. If the terminal closes, or Ctrl-C also stops a
 `tee` that `talops` is piped into, the output is lost there but still written to
-`console.log` in the run's log directory, which is where to read how it ended:
+`console.log` in the run's log directory, which is where to read how it ended
+(`SUMMARY.txt` next to it has the same as the run's error):
 
 - Terraform exited by itself. The state holds what it finished; the rest was not
   done. Run `talops infra plan` to see what is left.
