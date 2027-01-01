@@ -49,6 +49,16 @@ type RunSession struct {
 	BootstrapNeeded bool
 }
 
+// lossyWriter reports every write as done. A closed terminal or pipe must not
+// stop what is written after it to the log file, nor the copying of a child
+// process's output, which would then die on its next line.
+type lossyWriter struct{ w io.Writer }
+
+func (l lossyWriter) Write(p []byte) (int, error) {
+	_, _ = l.w.Write(p)
+	return len(p), nil
+}
+
 // NewRunSession creates a timestamped run directory, opens log files,
 // and builds a tee'd zap.Logger writing to stderr + console.log + structured.log.
 func NewRunSession(cfg *types.Config) (*RunSession, error) {
@@ -93,7 +103,7 @@ func NewRunSession(cfg *types.Config) (*RunSession, error) {
 		StartTime:   now,
 		Logger:      logger,
 		AuditLog:    NewAuditLogger(auditFile),
-		Console:     io.MultiWriter(os.Stderr, consoleFile),
+		Console:     io.MultiWriter(lossyWriter{os.Stderr}, consoleFile),
 		ConsoleFile: consoleFile,
 		NoColor:     cfg.NoColor,
 		Config:      cfg,

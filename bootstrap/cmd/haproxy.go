@@ -1,13 +1,10 @@
 package cmd
 
 import (
-	"context"
 	"fmt"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"strings"
-	"syscall"
 
 	"github.com/jdwlabs/infrastructure/bootstrap/internal/app"
 	"github.com/jdwlabs/infrastructure/bootstrap/internal/haproxy"
@@ -180,10 +177,6 @@ stop the rest. If only some took the config the command fails with
 			return a.RunHAProxyApply(ctx, *opts)
 		},
 	}
-}
-
-func signalContext() (context.Context, context.CancelFunc) {
-	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 }
 
 // errQuiet marks an error whose message has already been written to stdout as

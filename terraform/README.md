@@ -215,10 +215,13 @@ on the destroy itself.
 
 ### Stopping a run
 
-On Ctrl-C, SIGTERM or a planning timeout, `talops` interrupts Terraform and
-waits for it to exit, so Terraform can finish the operations in flight, write
-the state and release the lock. Leave it running: pressing Ctrl-C again does
-nothing. The error at the end says which of these happened:
+On Ctrl-C, SIGTERM, the terminal closing or a planning timeout, `talops`
+interrupts Terraform and waits for it to exit, so Terraform can finish the
+operations in flight, write the state and release the lock. Leave it running: on
+Linux and macOS, pressing Ctrl-C again does nothing. Under `nohup`, closing the
+terminal leaves the run going. If the terminal closes, or Ctrl-C also stops a
+`tee` that `talops` is piped into, the output is lost there but still written to
+`console.log` in the run's log directory, which is where to read how it ended:
 
 - Terraform exited by itself. The state holds what it finished; the rest was not
   done. Run `talops infra plan` to see what is left.
@@ -231,8 +234,10 @@ nothing. The error at the end says which of these happened:
 A cancel before the destroy apply powers off no further VM and destroys nothing
 with Terraform. Nodes already drained and VMs already powered off stay that way.
 
-On Windows `talops` cannot send the interrupt itself. Ctrl-C at the console
-reaches Terraform directly; a planning timeout only waits, then kills.
+On Windows `talops` cannot send the interrupt itself. A Ctrl-C at the console
+reaches Terraform directly, and so does a second one, which makes Terraform
+abandon its work: press it once. A planning timeout only waits, then kills, and
+a kill there leaves Terraform's child processes running.
 
 `talops down` and `talops up` both plan before they touch a node. If Terraform
 refuses the plan, or you decline it, no node is drained or reset. `up` removes
