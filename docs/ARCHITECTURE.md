@@ -245,7 +245,9 @@ type ReconcilePlan struct {
 | 2           | 2        | 0        | ❌ Never        |
 | 1           | 1        | 0        | ❌ Never        |
 
-In `talops up`, a control plane removal that fails the quorum check stops the run before Terraform applies; neither `--auto-approve` nor a confirmation overrides it.
+The majority is counted over members that answer: each recorded control plane is asked for its own etcd status, with a 10 second limit. A member the record does not list stops the check.
+
+A control plane removal or replacement that fails the quorum check stops `talops up` and `talops infra deploy` before Terraform applies; neither `--auto-approve` nor a confirmation overrides it. `reconcile` applies the same check to removals.
 
 **Worker Removal**: Automatic and safe - workers can be removed without cluster availability concerns.
 
@@ -664,6 +666,10 @@ five Proxmox nodes without copying data — this is the key benefit over the per
 8. Update HAProxy
 9. Update state
 ```
+
+A control plane that stays in the tfvars but whose VM the plan replaces is only
+checked: it is not drained or removed from etcd, and its old member must be
+removed by hand.
 
 ## Design Decisions
 
