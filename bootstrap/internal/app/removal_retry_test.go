@@ -230,11 +230,13 @@ func TestReconcile_FailedRecoveryKeepsTheRecord(t *testing.T) {
 	require.NoError(t, err)
 	deployed, err := mgr.LoadDeployedState(context.Background())
 	require.NoError(t, err)
-	// A cancelled context stands for a control plane whose APIs don't answer.
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
+	// A control plane whose APIs don't answer, and a confirmed rebuild.
+	c.breakTool(t, "kubectl")
+	c.breakTool(t, "talosctl")
+	c.app.Cfg.AutoApprove = false
+	answerPrompts(t, "y")
 
-	err = c.app.executePlan(ctx, &types.ReconcilePlan{}, desired, deployed,
+	err = c.app.executePlan(context.Background(), &types.ReconcilePlan{}, desired, deployed,
 		map[types.VMID]*types.LiveNode{200: {VMID: 200, IP: net.ParseIP("127.0.0.10")}},
 		mgr, nil, talos.NewClient(c.app.Cfg), kubectl.NewClient(c.app.Logger))
 
