@@ -252,6 +252,9 @@ record and bootstraps anew only if you answer `y` to the rebuild question, which
 is right for recreated VMs and wrong for a short outage. `--auto-approve` does
 not answer it and stops the run instead.
 
+The quorum check runs again after the question, before the first node is
+removed, and before each control plane.
+
 A node whose drain fails, or cannot be attempted, stops `up`, `down` and
 `reconcile` before it is reset or destroyed. Nodes may be left cordoned
 (`kubectl uncordon <node>`), and nodes removed earlier in the run stay removed.

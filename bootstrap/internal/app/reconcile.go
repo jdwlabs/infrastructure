@@ -705,11 +705,8 @@ func (app *App) executePlan(
 	}
 
 	// Checked before any node is touched, so a refusal leaves workers in place too.
-	var removal controlPlaneRemoval
 	if len(plan.RemoveControlPlanes) > 0 && len(deployed.ControlPlanes) > 0 && !cfg.DryRun {
-		var err error
-		removal, err = checkControlPlaneRemoval(ctx, app.removalAPI(talosClient), deployed.ControlPlanes, plan.RemoveControlPlanes)
-		if err != nil {
+		if _, err := checkControlPlaneRemoval(ctx, app.removalAPI(talosClient), deployed.ControlPlanes, plan.RemoveControlPlanes); err != nil {
 			app.Logger.Error("quorum safety check failed", zap.Error(err))
 			return err
 		}
@@ -761,7 +758,7 @@ func (app *App) executePlan(
 		app.Logger.Info("removing control planes", zap.Int("count", len(plan.RemoveControlPlanes)))
 		audit("REMOVE-CPS", fmt.Sprintf("count=%d vmids=%v", len(plan.RemoveControlPlanes), plan.RemoveControlPlanes))
 
-		for _, vmid := range plan.RemoveControlPlanes {
+		for i, vmid := range plan.RemoveControlPlanes {
 			if err := ctx.Err(); err != nil {
 				return fmt.Errorf("node removal interrupted: %w", err)
 			}
@@ -779,6 +776,11 @@ func (app *App) executePlan(
 			}
 
 			if nodeIP != nil {
+				// Removing the workers can take long enough to lose a member.
+				removal, err := checkControlPlaneRemoval(ctx, app.removalAPI(talosClient), deployed.ControlPlanes, plan.RemoveControlPlanes[i:])
+				if err != nil {
+					return err
+				}
 				if err := app.removeNodeFromCluster(ctx, k8sClient, app.removalAPI(talosClient), vmid, nodeIP, removal.endpoint, !removal.gone[vmid]); err != nil {
 					return err
 				}

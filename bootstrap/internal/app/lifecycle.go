@@ -159,7 +159,7 @@ func (app *App) planDepartingNodes(ctx context.Context, infraPlan *terraform.Pla
 	app.printDepartingNodes(deployed, plan)
 
 	return func(ctx context.Context) error {
-		return app.removeDepartingNodes(ctx, stateMgr, deployed, plan, k8sClient, nodes, removal)
+		return app.removeDepartingNodes(ctx, stateMgr, deployed, plan, k8sClient, nodes)
 	}, nil
 }
 
@@ -256,7 +256,6 @@ func (app *App) removeDepartingNodes(
 	plan *types.ReconcilePlan,
 	k8sClient *kubectl.Client,
 	nodes removalTalos,
-	removal controlPlaneRemoval,
 ) error {
 	app.Logger.Info("pre-infra removal: nodes need graceful removal before terraform destroy",
 		zap.Int("workers", len(plan.RemoveWorkers)),
@@ -268,6 +267,12 @@ func (app *App) removeDepartingNodes(
 		}
 	}
 	audit("PRE-INFRA-REMOVAL-START", fmt.Sprintf("remove_workers=%d remove_cps=%d", len(plan.RemoveWorkers), len(plan.RemoveControlPlanes)))
+
+	// The answer may have come long after the check, and a member lost since
+	// then must stop the run while the workers are still in place.
+	if _, err := checkControlPlaneRemoval(ctx, nodes, deployed.ControlPlanes, plan.RemoveControlPlanes); err != nil {
+		return err
+	}
 
 	// Remove workers
 	for _, vmid := range plan.RemoveWorkers {
@@ -299,7 +304,7 @@ func (app *App) removeDepartingNodes(
 		}
 	}
 
-	for _, vmid := range plan.RemoveControlPlanes {
+	for i, vmid := range plan.RemoveControlPlanes {
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("node removal interrupted: %w", err)
 		}
@@ -313,6 +318,11 @@ func (app *App) removeDepartingNodes(
 		}
 
 		if nodeIP != nil {
+			// Earlier removals and drains take time.
+			removal, err := checkControlPlaneRemoval(ctx, nodes, deployed.ControlPlanes, plan.RemoveControlPlanes[i:])
+			if err != nil {
+				return err
+			}
 			if err := app.removeNodeFromCluster(ctx, k8sClient, nodes, vmid, nodeIP, removal.endpoint, !removal.gone[vmid]); err != nil {
 				return err
 			}
