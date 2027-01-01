@@ -105,6 +105,8 @@ type fakeTalos struct {
 	membersErr, memberErr, removeMemberErr error
 	members                                []talos.EtcdMember
 	dead                                   string
+	// hung answers no question before the caller gives up.
+	hung string
 	// removalsBeforeErr is how many removals succeed before removeMemberErr.
 	removalsBeforeErr int
 }
@@ -118,12 +120,31 @@ func (f *fakeTalos) record(call string) {
 	_, _ = fmt.Fprintln(file, call)
 }
 
-func (f *fakeTalos) GetEtcdMembers(_ context.Context, endpoint net.IP) ([]talos.EtcdMember, error) {
+func (f *fakeTalos) GetEtcdMembers(ctx context.Context, endpoint net.IP) ([]talos.EtcdMember, error) {
 	f.record("talos etcd-members")
+	if f.hung == endpoint.String() {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	// As the real client, nothing is asked once the caller has given up.
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if endpoint.String() == f.dead {
 		return nil, errors.New("connection refused")
 	}
 	return f.members, f.membersErr
+}
+
+func (f *fakeTalos) NodeVersion(ctx context.Context, ip net.IP) (string, error) {
+	if f.hung == ip.String() {
+		<-ctx.Done()
+		return "", ctx.Err()
+	}
+	if ip.String() == f.dead {
+		return "", errors.New("connection refused")
+	}
+	return "v1.14.4", nil
 }
 
 // etcdMembers is one member per address.
