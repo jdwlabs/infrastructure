@@ -177,7 +177,8 @@ only `iscsi-tools` and `qemu-guest-agent`. The nodes also run
 `util-linux-tools`, which Longhorn needs, and `zfs`, which both role patches
 load, and an upgrade to those tags would remove them. `v1.15.0-iscsi.1` carries
 all four, but no node has booted it yet, so its first use needs a canary worker,
-by hand: `talops upgrade` refuses every forked image.
+by hand: it has no installer marker, so `talops upgrade` refuses it (see
+[Forked installer tags](#forked-installer-tags)).
 Whichever installer a step uses, compare the extension list
 before and after each node:
 
@@ -453,7 +454,7 @@ In each case do not start another worker.
 - **Step 8 failed later, or the node is wrong or not Ready after it**, which
   includes any failure of step 8 where nobody can tell whether the image was
   installed: first check what the node runs, with `talosctl -n X version` and
-  `talosctl -n X get extensions` (the `schematic` entry), against the baseline
+  `talosctl -n X get extensions` (the `schematic` or `jdwlabs-installer` entry), against the baseline
   from gate 8.
   - **Both were read and either one changed**: `talosctl -n X rollback`, then
     steps 10 to 12. If the node is not Ready 10 minutes after the rollback, stop
@@ -484,29 +485,34 @@ talops upgrade                              # every node, after a y/N prompt
 ```
 
 It refuses to run before bootstrap has completed and takes the target from
-`installer_image` in tfvars unless `--image` is given. It accepts only a tagged
-Image Factory nocloud installer
-(`factory.talos.dev/nocloud-installer/<schematic>:<talos version>`, optionally
-with `@sha256:` and 64 hex characters). Any other image, including another
-platform, secure boot and the forked `ghcr.io/jdwlabs/talos-installer`, is
-refused before any node is contacted, because the run could not tell whether a
-node had booted it. `--plan` (or the global `--dry-run`) reads each node's Talos
-version and schematic and logs the action it would take. Without
+`installer_image` in tfvars unless `--image` is given. It accepts two kinds of
+tagged image, each optionally with `@sha256:` and 64 hex characters:
+
+- the Image Factory nocloud installer,
+  `factory.talos.dev/nocloud-installer/<schematic>:<talos version>`;
+- our own, `ghcr.io/jdwlabs/talos-installer:<talos version>-iscsi.<n>` with
+  `<n>` 2 or higher.
+
+Any other image, including another platform and secure boot, is refused before
+any node is contacted, because the run could not tell whether a node had booted
+it. `--plan` (or the global `--dry-run`) reads each node's Talos version and
+extensions and logs the action it would take. Without
 `--auto-approve` it asks before the first node. For each node, control planes
 then workers, each by VMID, it:
 
-1. Reads the node's Talos version and its `schematic` extension
+1. Reads the node's Talos version and its extensions
    (`talosctl get extensions`). If either cannot be read, the run stops with the
    node untouched. It also stops when the node runs the target version but
-   reports no schematic. The node is skipped only when both match the target, so
-   a different schematic at the same Talos version upgrades and reboots it;
-   check `--plan` first.
+   reports neither a `schematic` nor a `jdwlabs-installer` extension. The node is
+   skipped only when the version and the installer both match the target, so a
+   different schematic or `-iscsi.<n>` at the same Talos version upgrades and
+   reboots it; check `--plan` first.
 2. Resolves the Kubernetes node name. Failure aborts with the node untouched.
 3. Cordons workers.
 4. Triggers the upgrade over the Talos machine API (no `--stage`, no
    `--force`).
 5. Waits up to 10 minutes for the node to report the target version and
-   schematic. The upgrade call returns before the reboot, so this is what proves
+   installer. The upgrade call returns before the reboot, so this is what proves
    the node rebooted into the new image. A control plane that comes back on a
    different IP fails here, because the old IP never answers.
 6. Control planes: waits up to 10 minutes for the upgraded node's own etcd
@@ -527,6 +533,24 @@ It does **not** run the CP memory gate, the VXLAN offload re-check, the
 cross-node TCP verification or the soak. Run it one node at a time with
 `--nodes` and do those checks by hand between nodes; a run without
 `--nodes` goes straight from one node to the next.
+
+### Forked installer tags
+
+A forked tag is `<talos version>-iscsi.<n>`. The node reports the plain Talos
+version, so `talops upgrade` compares that with the part before `-iscsi.`, and
+reads the rest from the `jdwlabs-installer` extension, whose version must be the
+whole tag.
+
+`<n>` is the build of our image for one Talos version. `talops` never picks
+one: the target is exactly the tag in `installer_image` or `--image`. A node on
+any other `<n>`, higher or lower, is upgraded to the named one, so naming an
+older tag moves nodes back to it.
+
+`-iscsi.1` images carry no marker and are refused as a target. A node already
+running one, at the target Talos version, reports nothing to identify it and
+stops the run: move it by hand with `talosctl upgrade`. The marker has to be
+built into the image: **no image with it is published yet**, and an image
+without it upgrades one node, fails the 10 minute wait and stops the run.
 
 ## Failure modes carried forward
 

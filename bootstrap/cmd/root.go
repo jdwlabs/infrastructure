@@ -424,9 +424,11 @@ func upgradeCmd(a *app.App) *cobra.Command {
 		Long: `Upgrade Talos on each node in the cluster, one at a time, in a safe order:
 control planes first (sorted by VMID), then workers (sorted by VMID).
 
-The target must be a tagged Image Factory nocloud installer; any other image
-is refused. A node is upgraded unless it already reports both the target's Talos
-version and its schematic, and the run stops if either cannot be read.
+The target must be a tagged Image Factory nocloud installer or our own
+installer tagged <talos version>-iscsi.<n>, n >= 2; any other image is refused.
+A node is upgraded unless it already reports both the target's Talos version and
+its installer (the schematic, or the jdwlabs-installer marker extension), and
+the run stops if either cannot be read.
 
 talops itself only cordons a worker. Talos then drains the node during the
 upgrade and reboots it even if some pods could not be evicted, so drain a

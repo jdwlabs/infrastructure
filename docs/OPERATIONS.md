@@ -267,7 +267,8 @@ mount injection is needed at all**. `extensions/iscsi-tools/` holds the fork:
   extensions the nodes run; the live nodes still run `v1.13.4`, so nothing can
   use it until the Talos upgrade reaches `v1.14.9`. It is not the target of the
   Talos upgrade: the tracked tfvars example names the Image Factory installer,
-  and `talops upgrade` refuses the forked one.
+  and `talops upgrade` refuses `v1.15.0-iscsi.1`, which carries no installer
+  marker.
 
 Delivery is `talosctl upgrade --image` per node, and that is where the risk
 story improves over both dead mechanisms: the failure surface moves from
