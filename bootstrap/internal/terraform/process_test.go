@@ -183,3 +183,42 @@ echo run >> runs
 	require.NoError(t, readErr)
 	assert.Equal(t, "run\n", string(data))
 }
+
+func TestCancelReportsHowTerraformReallyEnded(t *testing.T) {
+	for name, tt := range map[string]struct {
+		script, want string
+		call         func(context.Context, *Runner) error
+	}{
+		// A child left holding the output pipe makes the wait outlast the limit.
+		"exited by itself, reported late": {
+			script: "trap 'exit 1' INT\nsleep 30 &\ntouch ready\nwait\n",
+			want:   "exited with an error",
+			call:   func(ctx context.Context, r *Runner) error { return r.Apply(ctx, "plan") },
+		},
+		"a plan that found changes": {
+			script: "trap 'exit 2' INT\ntouch ready\nwhile :; do sleep 0.1; done\n",
+			want:   "had finished its work",
+			call: func(ctx context.Context, r *Runner) error {
+				_, err := r.command(ctx, "plan", "-detailed-exitcode").Output()
+				return err
+			},
+		},
+		"a read that had to be killed": {
+			script: "trap '' INT\ntouch ready\nwhile :; do sleep 0.1; done\n",
+			want:   "was killed",
+			call: func(ctx context.Context, r *Runner) error {
+				_, err := r.command(ctx, "show").Output()
+				return err
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			setGrace(t, 500*time.Millisecond)
+			runner, dir := fakeProcess(t, tt.script)
+
+			err := cancelOnceReady(t, dir, func(ctx context.Context) error { return tt.call(ctx, runner) })
+
+			require.ErrorContains(t, err, tt.want)
+		})
+	}
+}

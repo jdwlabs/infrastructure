@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"runtime"
 	"time"
 
 	"go.uber.org/zap"
@@ -32,6 +33,8 @@ type tfCmd struct {
 	locks       bool
 	cancelledAt time.Time
 	warned      chan struct{}
+	// resumeWaiting undoes what stopping the command did to terminal writes.
+	resumeWaiting func()
 }
 
 // command builds an exec.Cmd rooted in the terraform directory
@@ -49,7 +52,9 @@ func (r *Runner) command(ctx context.Context, args ...string) *tfCmd {
 	cmd.Cancel = func() error {
 		c.cancelledAt = time.Now()
 		err := interrupt(cmd.Process)
-		logging.StopWaitingForTerminal()
+		// A command stopped by a time limit must not stall on a paused pager
+		// either, but the run goes on, so only for as long as it takes.
+		c.resumeWaiting = logging.StopWaitingForTerminal()
 		// WaitDelay starts only once this returns, so it must not log itself.
 		c.warned = make(chan struct{})
 		go func() {
@@ -81,16 +86,29 @@ func (c *tfCmd) finish(err error) error {
 	}
 	killTree(c.Process)
 	<-c.warned
+	defer c.resumeWaiting()
+
+	code := -1
+	if c.ProcessState != nil {
+		code = c.ProcessState.ExitCode()
+	}
+	// Elsewhere than on Windows a process with an exit code ended by itself,
+	// however long ago the cancel was. There a killed one has a code too.
+	exited := code != -1 && runtime.GOOS != "windows"
+	killed := !exited && time.Since(c.cancelledAt) >= c.WaitDelay
 
 	var outcome string
 	switch {
+	// A plan with changes exits 2.
+	case code == 0 || (code == 2 && c.name == "plan"):
+		outcome = "was cancelled, but had finished its work"
+	case !c.locks && killed:
+		outcome = fmt.Sprintf("did not exit within %s and was killed", c.WaitDelay)
 	case !c.locks:
 		outcome = "was cancelled"
-	case c.ProcessState != nil && c.ProcessState.Success():
-		outcome = "was cancelled, but had finished its work"
-	case time.Since(c.cancelledAt) >= c.WaitDelay:
+	case killed:
 		outcome = fmt.Sprintf("did not exit within %s and was killed: %s", c.WaitDelay, unsafeState)
-	case c.ProcessState == nil || c.ProcessState.ExitCode() == -1:
+	case code == -1:
 		outcome = "was ended by a signal before it could finish: " + unsafeState
 	default:
 		outcome = "was interrupted and exited with an error: see its own output for what it finished, " +

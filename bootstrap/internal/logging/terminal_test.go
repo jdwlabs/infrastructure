@@ -34,7 +34,6 @@ func TestTerminalWriterWaitsForAPausedReaderUntilTheRunStops(t *testing.T) {
 	stallLimit = 100 * time.Millisecond
 	t.Cleanup(func() {
 		stallLimit = limit
-		stopping, stoppingOnce = make(chan struct{}), sync.Once{}
 	})
 	reader := &pausedReader{resume: make(chan struct{})}
 	terminal := &terminalWriter{w: reader}
@@ -50,7 +49,8 @@ func TestTerminalWriterWaitsForAPausedReaderUntilTheRunStops(t *testing.T) {
 	case <-time.After(3 * stallLimit):
 	}
 
-	StopWaitingForTerminal()
+	resume := StopWaitingForTerminal()
+	t.Cleanup(resume)
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):
@@ -66,4 +66,28 @@ func TestTerminalWriterWaitsForAPausedReaderUntilTheRunStops(t *testing.T) {
 	assert.Eventually(t, func() bool { return reader.String() == "first\n" }, 5*time.Second, 10*time.Millisecond)
 	_, _ = terminal.Write([]byte("after\n"))
 	assert.Equal(t, "first\nafter\n", reader.String())
+}
+
+func TestTerminalWriterWaitsAgainOnceTheStopIsOver(t *testing.T) {
+	limit := stallLimit
+	stallLimit = 100 * time.Millisecond
+	t.Cleanup(func() { stallLimit = limit })
+	StopWaitingForTerminal()()
+	reader := &pausedReader{resume: make(chan struct{})}
+	terminal := &terminalWriter{w: reader}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = terminal.Write([]byte("line\n"))
+	}()
+
+	select {
+	case <-done:
+		t.Fatal("gave up on the reader while the run was going")
+	case <-time.After(3 * stallLimit):
+	}
+	close(reader.resume)
+	<-done
+	assert.Equal(t, "line\n", reader.String())
 }

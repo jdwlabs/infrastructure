@@ -236,7 +236,8 @@ interrupts Terraform and waits for it to exit, so Terraform can finish the
 operations in flight, write the state and release the lock. Leave it running:
 on Linux and macOS, pressing Ctrl-C again does nothing. Under `nohup`, closing
 the terminal leaves the run going. Ctrl-Z does not pause Terraform: it suspends
-only `talops`, and Terraform carries on applying or destroying. If the terminal
+only `talops`. Terraform carries on applying or destroying until the pipe its
+output goes through is full, then stalls, so resume `talops` soon with `fg`. If the terminal
 closes, or Ctrl-C also stops a `tee` that `talops` is piped into, or the output
 goes to a pager that has stopped reading, the output is lost there but still
 written to `console.log` in the run's log directory, which is where to read how
