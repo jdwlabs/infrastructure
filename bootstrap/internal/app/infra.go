@@ -255,9 +255,38 @@ func (app *App) deployInfra(ctx context.Context, tfDir string, skipPlan bool, be
 	return true, nil
 }
 
+// RunInfraDestroy destroys everything Terraform manages. Its Talos VMs must
+// match the bootstrap record as for `down`, and no flag overrides that.
 func (app *App) RunInfraDestroy(ctx context.Context, tfDir string, force, graceful bool) error {
-	_, err := app.destroyInfra(ctx, tfDir, destroyOptions{force: force, graceful: graceful})
+	if err := app.requireTFVarsCluster(); err != nil {
+		return fmt.Errorf("infra destroy: %w", err)
+	}
+	deployed, err := app.loadDeployedState(ctx)
+	if err != nil {
+		return fmt.Errorf("infra destroy: %w", err)
+	}
+	opts := recordedDestroy(deployed)
+	opts.force, opts.graceful = force, graceful
+	destroyed, err := app.destroyInfra(ctx, tfDir, opts)
+	if destroyed && opts.clusterRecorded {
+		_, _ = fmt.Fprintln(app.Session.Console, "\nThe bootstrap record still describes the destroyed cluster. "+
+			"Clear it before the next `talops up`:\n  talops down --clear-record")
+	}
 	return err
+}
+
+// recordedDestroy holds a destroy to what the bootstrap record lists.
+func recordedDestroy(deployed *types.ClusterState) destroyOptions {
+	var recorded []types.VMID
+	for _, node := range slices.Concat(deployed.ControlPlanes, deployed.Workers) {
+		recorded = append(recorded, node.VMID)
+	}
+	return destroyOptions{
+		recorded: recorded,
+		record:   deployed,
+		clusterRecorded: deployed.BootstrapCompleted ||
+			len(deployed.ControlPlanes) > 0 || len(deployed.Workers) > 0,
+	}
 }
 
 type destroyOptions struct {
@@ -266,14 +295,11 @@ type destroyOptions struct {
 	// targets limits the destroy to these resource addresses, every instance
 	// included. Empty destroys everything in the state.
 	targets []string
-	// strict makes an unreadable state, an unreadable plan or a refused plan an
-	// error even with force, for callers that act on live nodes or on the result.
-	strict bool
 	// clusterRecorded says the bootstrap record still describes a cluster. A state
 	// with nothing to destroy then contradicts it and is an error.
 	clusterRecorded bool
-	// recorded lists the VMIDs in the bootstrap record. A strict destroy
-	// refuses a state or plan with a VM not among them, unless allowUnrecorded.
+	// recorded lists the VMIDs in the bootstrap record. A state or plan with a
+	// Talos VM not among them is refused, unless allowUnrecorded.
 	recorded        []types.VMID
 	record          *types.ClusterState
 	allowUnrecorded bool
@@ -332,13 +358,13 @@ func deletedTalosVMs(plan *terraform.PlanOutput) (map[types.VMID]types.Role, err
 // account for: the record is how a wrong or foreign state is told apart from
 // the cluster being torn down. Recorded VMs the state no longer lists only warn,
 // since that is what a destroy that stopped part way leaves.
-func (app *App) checkRecordedVMs(ctx context.Context, runner *terraform.Runner, resources int, opts destroyOptions) error {
+func (app *App) checkRecordedVMs(ctx context.Context, runner *terraform.Runner, talosVMs int, opts destroyOptions) error {
 	stateOutput, err := runner.ShowStateJSON(ctx)
 	if err != nil {
 		return fmt.Errorf("read the VMs in state: %w", err)
 	}
 	var inState, pending, unrecorded []types.VMID
-	for _, target := range opts.targets {
+	for _, target := range talosNodeTargets {
 		role := types.RoleWorker
 		if target == controlPlaneResource {
 			role = types.RoleControlPlane
@@ -360,7 +386,7 @@ func (app *App) checkRecordedVMs(ctx context.Context, runner *terraform.Runner, 
 	all := slices.Sorted(slices.Values(slices.Concat(inState, pending)))
 
 	// A VM without a readable VMID could not be matched with the record.
-	if len(unrecorded) == 0 && len(all) == resources {
+	if len(unrecorded) == 0 && len(all) == talosVMs {
 		var gone []types.VMID
 		for _, vmid := range recorded {
 			if !slices.Contains(all, vmid) {
@@ -375,10 +401,10 @@ func (app *App) checkRecordedVMs(ctx context.Context, runner *terraform.Runner, 
 	}
 
 	mismatch := fmt.Sprintf("terraform state holds %d Talos VM(s) with VMIDs %v, but the bootstrap record of cluster %q lists %v",
-		resources, all, app.Cfg.ClusterName, recorded)
+		talosVMs, all, app.Cfg.ClusterName, recorded)
 	if !opts.allowUnrecorded {
 		return fmt.Errorf("%s: check that this is the right cluster and state. "+
-			"To destroy them anyway, such as the leftovers of a failed bootstrap, pass --destroy-unrecorded-vms", mismatch)
+			"To destroy them anyway, such as the leftovers of a failed bootstrap, run `talops down --destroy-unrecorded-vms`", mismatch)
 	}
 	app.Logger.Warn("destroying VMs the bootstrap record does not account for; unrecorded nodes are not drained",
 		zap.String("mismatch", mismatch))
@@ -430,7 +456,7 @@ func (app *App) destroyInfra(ctx context.Context, tfDir string, opts destroyOpti
 	box := logging.NewBox(app.Session.Console, app.Cfg.NoColor)
 	if force {
 		box.Header("INFRASTRUCTURE DESTROY [FORCE]")
-		box.Badge("WARNING", "Force mode: bypassing safety checks")
+		box.Badge("WARNING", "Force mode: no confirmation, no graceful stop, no refresh")
 	} else {
 		box.Header("INFRASTRUCTURE DESTROY")
 	}
@@ -460,29 +486,24 @@ func (app *App) destroyInfra(ctx context.Context, tfDir string, opts destroyOpti
 	// the legacy local backend; state list works for local and remote alike)
 	resources, err := runner.StateList(ctx)
 	if err != nil {
-		if !force || opts.strict {
-			return false, fmt.Errorf("state list: %w", err)
-		}
-		app.Logger.Warn("could not list state resources", zap.Error(err))
-		return false, nil
+		return false, fmt.Errorf("state list: %w", err)
 	}
 
 	resources = filterTargets(resources, opts.targets)
+	talosVMs := len(filterTargets(resources, talosNodeTargets))
+	if talosVMs == 0 && opts.clusterRecorded {
+		return false, fmt.Errorf("terraform state lists no Talos nodes, but the bootstrap record still describes a cluster: " +
+			"check that this is the right state; the record is unchanged. " +
+			"If the machines really are gone, run `talops down --clear-record`")
+	}
 	if len(resources) == 0 {
-		if opts.clusterRecorded {
-			return false, fmt.Errorf("terraform state lists no Talos nodes, but the bootstrap record still describes a cluster: " +
-				"check that this is the right state; the record is unchanged. " +
-				"If the machines really are gone, run `talops down --clear-record`")
-		}
 		app.Logger.Info("no resources to destroy in state")
 		return !app.Cfg.DryRun, nil
 	}
 	app.Logger.Info("resources in state", zap.Int("count", len(resources)))
 
-	if opts.strict {
-		if err := app.checkRecordedVMs(ctx, runner, len(resources), opts); err != nil {
-			return false, err
-		}
+	if err := app.checkRecordedVMs(ctx, runner, talosVMs, opts); err != nil {
+		return false, err
 	}
 
 	// Backup
@@ -504,35 +525,24 @@ func (app *App) destroyInfra(ctx context.Context, tfDir string, opts destroyOpti
 	}
 
 	if err := runner.DestroyPlan(ctx, planFile, tfOpts...); err != nil {
-		if !force || opts.strict {
-			return false, err
-		}
-		app.Logger.Warn("destroy plan failed", zap.Error(err))
+		return false, err
 	}
 
 	// Show what goes. The plan decides that, not the state list: a targeted
 	// destroy also takes whatever depends on a target.
-	toDestroy := resources
 	planOutput, err := runner.ShowJSON(ctx, planFile)
 	if err != nil {
-		if opts.strict {
-			return false, fmt.Errorf("read destroy plan: %w", err)
-		}
-		app.Logger.Warn("could not read destroy plan, listing the state instead", zap.Error(err))
-	} else {
-		deletions, outside := planEffects(planOutput, opts.targets)
-		if len(outside) > 0 {
-			return false, fmt.Errorf("destroy plan reaches beyond its targets: %s", strings.Join(outside, ", "))
-		}
-		if opts.strict && len(deletions) == 0 {
-			return false, fmt.Errorf("destroy plan deletes nothing, though the state lists %d resource(s)", len(resources))
-		}
-		toDestroy = deletions
-		if opts.strict {
-			if err := app.checkPlannedVMs(planOutput, opts); err != nil {
-				return false, err
-			}
-		}
+		return false, fmt.Errorf("read destroy plan: %w", err)
+	}
+	toDestroy, outside := planEffects(planOutput, opts.targets)
+	if len(outside) > 0 {
+		return false, fmt.Errorf("destroy plan reaches beyond its targets: %s", strings.Join(outside, ", "))
+	}
+	if len(toDestroy) == 0 {
+		return false, fmt.Errorf("destroy plan deletes nothing, though the state lists %d resource(s)", len(resources))
+	}
+	if err := app.checkPlannedVMs(planOutput, opts); err != nil {
+		return false, err
 	}
 
 	app.Logger.Warn("will destroy resources", zap.Int("count", len(toDestroy)))
@@ -604,12 +614,8 @@ func (app *App) destroyInfra(ctx context.Context, tfDir string, opts destroyOpti
 
 	remaining, err := runner.StateList(ctx)
 	if err != nil {
-		if opts.strict {
-			return false, fmt.Errorf("destroy ran, but what is left in state could not be read, so the bootstrap record is unchanged; "+
-				"run `talops down` again, or `talops down --clear-record` once no Talos VM is left: %w", err)
-		}
-		app.Logger.Warn("could not confirm what is left in state", zap.Error(err))
-		return true, nil
+		return false, fmt.Errorf("destroy ran, but what is left in state could not be read, so the bootstrap record is unchanged; "+
+			"run `talops down` again, or `talops down --clear-record` once no Talos VM is left: %w", err)
 	}
 
 	// Remove state if empty
@@ -620,11 +626,7 @@ func (app *App) destroyInfra(ctx context.Context, tfDir string, opts destroyOpti
 		app.Logger.Info("all resources destroyed")
 	}
 	if left := filterTargets(remaining, opts.targets); len(left) > 0 {
-		if opts.strict {
-			return false, fmt.Errorf("%d resource(s) still in state after the destroy", len(left))
-		}
-		app.Logger.Warn("some resources may remain", zap.Int("count", len(left)))
-		return false, nil
+		return false, fmt.Errorf("%d resource(s) still in state after the destroy", len(left))
 	}
 
 	app.Logger.Info("destruction complete")

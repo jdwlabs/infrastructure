@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/jdwlabs/infrastructure/bootstrap/internal/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -16,6 +17,8 @@ func TestDestroyCancelledBeforeTheApplySaysNothingWasDestroyed(t *testing.T) {
 	destroyed, err := c.app.destroyInfra(ctx, c.app.Cfg.TerraformDir, destroyOptions{
 		graceful:      true,
 		targets:       talosNodeTargets,
+		recorded:      []types.VMID{200, 300, 301},
+		record:        &types.ClusterState{},
 		beforeDestroy: func(context.Context) error { cancel(); return nil },
 	})
 

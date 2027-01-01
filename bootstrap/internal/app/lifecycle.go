@@ -683,10 +683,6 @@ func (app *App) RunDown(ctx context.Context, skipDrain, force bool) error {
 		}
 		return nil
 	}
-	var recorded []types.VMID
-	for _, node := range slices.Concat(deployed.ControlPlanes, deployed.Workers) {
-		recorded = append(recorded, node.VMID)
-	}
 	loss := fmt.Sprintf("This deletes cluster %q: its Talos VMs, etcd and every Longhorn volume on their disks.", app.Cfg.ClusterName)
 
 	if !app.Cfg.AutoApprove && !app.Cfg.DryRun {
@@ -709,18 +705,12 @@ func (app *App) RunDown(ctx context.Context, skipDrain, force bool) error {
 		return err
 	}
 
-	opts := destroyOptions{
-		force:           force,
-		graceful:        true,
-		targets:         talosNodeTargets,
-		strict:          true,
-		loss:            loss,
-		recorded:        recorded,
-		record:          deployed,
-		allowUnrecorded: app.Cfg.DestroyUnrecordedVMs,
-		clusterRecorded: deployed.BootstrapCompleted ||
-			len(deployed.ControlPlanes) > 0 || len(deployed.Workers) > 0,
-	}
+	opts := recordedDestroy(deployed)
+	opts.force = force
+	opts.graceful = true
+	opts.targets = talosNodeTargets
+	opts.loss = loss
+	opts.allowUnrecorded = app.Cfg.DestroyUnrecordedVMs
 	if !skipDrain {
 		opts.beforeDestroy = func(ctx context.Context) error {
 			err := app.drainAllNodes(ctx)
