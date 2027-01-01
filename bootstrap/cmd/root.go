@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 
 	"github.com/jdwlabs/infrastructure/bootstrap/internal/app"
+	"github.com/jdwlabs/infrastructure/bootstrap/internal/kubectl"
 	"github.com/jdwlabs/infrastructure/bootstrap/internal/state"
 	"github.com/jdwlabs/infrastructure/bootstrap/internal/types"
 	"github.com/spf13/cobra"
@@ -178,6 +179,8 @@ func reconcileCmd(a *app.App) *cobra.Command {
 func allowFailedDrainFlag(cmd *cobra.Command, a *app.App) {
 	cmd.Flags().BoolVar(&a.Cfg.AllowFailedDrain, "allow-failed-drain", false,
 		"Remove or destroy a node even if draining it fails (not implied by --force or --auto-approve)")
+	cmd.Flags().DurationVar(&a.Cfg.DrainTimeout, "drain-timeout", kubectl.DefaultDrainTimeout,
+		"How long to wait for the pods of each drained node to leave")
 }
 
 func statusCmd(a *app.App) *cobra.Command {
