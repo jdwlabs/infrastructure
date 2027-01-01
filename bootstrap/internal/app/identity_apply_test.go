@@ -44,7 +44,10 @@ func (c *liveCluster) generatesConfigs(t *testing.T) {
 		"[ \"$1\" = version ] && echo 'Talos v1.99.0'\n" +
 		"while [ $# -gt 0 ]; do [ \"$1\" = --output ] && echo config > \"$2\"; shift; done\n"
 	require.NoError(t, os.WriteFile(filepath.Join(c.bin, "talosctl"), []byte(script), 0755))
-	require.NoError(t, os.WriteFile(filepath.Join(c.app.Cfg.SecretsDir, "worker.yaml"), []byte("machine:\n  kubelet:\n    image: kubelet:v1.36.0\n  install:\n    image: installer\n"), 0600))
+	base := []byte("machine:\n  kubelet:\n    image: kubelet:v1.36.0\n  install:\n    image: installer\n")
+	for _, name := range []string{"control-plane.yaml", "worker.yaml"} {
+		require.NoError(t, os.WriteFile(filepath.Join(c.app.Cfg.SecretsDir, name), base, 0600))
+	}
 	c.app.Cfg.TalosVersion = "v1.14.4"
 	c.app.Cfg.KubernetesVersion, c.app.Cfg.InstallerImage = "v1.36.0", "installer"
 }
@@ -106,4 +109,24 @@ func TestReconcile_ConfiguresABlankMachineOnlyIfProven(t *testing.T) {
 		assert.NotEqual(t, -1, asked)
 		assert.Greater(t, applied, asked)
 	})
+}
+
+func TestReconcile_SaysHowToGoOnWithAServerThatIsOff(t *testing.T) {
+	c := newLiveCluster(t)
+	c.talos.machines = map[string]string{"127.0.0.20": ""}
+
+	err := c.applyTo(t, types.ReconcilePlan{UpdateConfigs: []types.VMID{300}}, nil)
+
+	require.ErrorContains(t, err, "start its VM or take it out of the tfvars")
+}
+
+func TestReconcile_DoesNotSayNothingWasSentAfterAnAttempt(t *testing.T) {
+	c := newLiveCluster(t)
+	c.talos.movesAfterSend = true
+
+	err := c.applyTo(t, types.ReconcilePlan{AddWorkers: []types.VMID{300}},
+		map[types.VMID]*types.LiveNode{300: {VMID: 300, IP: net.ParseIP("127.0.0.20")}})
+
+	require.ErrorContains(t, err, "An earlier attempt sent VMID 300 its config")
+	assert.NotContains(t, err.Error(), "No config was sent")
 }

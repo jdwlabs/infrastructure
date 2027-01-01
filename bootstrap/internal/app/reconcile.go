@@ -586,9 +586,13 @@ func (app *App) deployNode(
 		return nil
 	}
 	if err := nodes.ApplyConfigWithRetry(ctx, node.IP, configPath, role, 5, proof); err != nil {
-		if !proven || errors.Is(err, errIdentity) {
+		switch {
+		case !proven:
 			err = fmt.Errorf("%w\nNo config was sent to VMID %d. %s, then run `talops reconcile` again",
 				unproven(err, vmid, node.IP), vmid, identityCheck(vmid, node.IP))
+		case errors.Is(err, errIdentity):
+			err = fmt.Errorf("%w\nAn earlier attempt sent VMID %d its config, so it may have it. %s, "+
+				"then run `talops reconcile` again", err, vmid, identityCheck(vmid, node.IP))
 		}
 		app.Logger.Error("failed to apply config", zap.Int("vmid", int(vmid)), zap.String("role", string(role)), zap.Error(err))
 		return nil, fmt.Errorf("apply config to %s %d: %w", role, vmid, err)
@@ -783,7 +787,8 @@ func (app *App) executePlan(
 				continue
 			}
 			if err := app.proveMachine(ctx, vmid, ip, app.removalAPI(talosClient).SystemUUID); err != nil {
-				return fmt.Errorf("%w\nNo node was removed or reconfigured. %s, then run `talops reconcile` again",
+				return fmt.Errorf("%w\nNo node was removed or reconfigured. %s. If the server is off, start its VM "+
+					"or take it out of the tfvars. Then run `talops reconcile` again",
 					unproven(err, vmid, ip), identityCheck(vmid, ip))
 			}
 		}
