@@ -13,22 +13,23 @@ import (
 	"github.com/jdwlabs/infrastructure/bootstrap/internal/kubectl"
 	"github.com/jdwlabs/infrastructure/bootstrap/internal/talos"
 	"github.com/jdwlabs/infrastructure/bootstrap/internal/types"
+	"go.uber.org/zap"
 )
 
 // proxmoxVMs says which machine a VMID is.
 type proxmoxVMs interface {
-	VMUUID(ctx context.Context, vmid int) (uuid string, exists bool, err error)
+	VMUUID(ctx context.Context, vmid int) (uuid string, exists bool, downHost string, err error)
 }
 
 // sshProxmoxVMs asks the Proxmox hosts of the tfvars.
 type sshProxmoxVMs struct{ cfg *types.Config }
 
-func (p sshProxmoxVMs) VMUUID(ctx context.Context, vmid int) (string, bool, error) {
+func (p sshProxmoxVMs) VMUUID(ctx context.Context, vmid int) (string, bool, string, error) {
 	scanner := discovery.NewScanner(p.cfg.ProxmoxSSHUser, p.cfg.ProxmoxNodeIPs, p.cfg.InsecureSSH)
 	defer scanner.Close()
 	if p.cfg.ProxmoxSSHKeyPath != "" {
 		if err := scanner.SetPrivateKey(p.cfg.ProxmoxSSHKeyPath); err != nil {
-			return "", false, err
+			return "", false, "", err
 		}
 	}
 	return scanner.VMUUID(ctx, vmid)
@@ -39,6 +40,14 @@ func (app *App) proxmoxAPI() proxmoxVMs {
 		return app.proxmox
 	}
 	return sshProxmoxVMs{app.Cfg}
+}
+
+// hostDownNote is added to what is said about a VM whose Proxmox host is down.
+func hostDownNote(host string) string {
+	if host == "" {
+		return ""
+	}
+	return fmt.Sprintf(" (its Proxmox host %s is down)", host)
 }
 
 // errIdentity marks a node that could not be proved to be the VM it stands for.
@@ -56,6 +65,8 @@ type nodeIdentity struct {
 	lookupErr error
 	// confirmed: the machine at the address said over Talos that it is the VM.
 	confirmed bool
+	// downHost is the VM's Proxmox host, if that is down.
+	downHost string
 }
 
 // identifyNode proves that what is recorded at ip for vmid is that VM, before
@@ -70,10 +81,11 @@ func (app *App) identifyNode(
 	ip net.IP,
 	recorded []net.IP,
 ) (nodeIdentity, error) {
+	var downHost string
 	refuse := func(format string, args ...any) (nodeIdentity, error) {
 		return nodeIdentity{}, fmt.Errorf("%w: VMID %d, recorded at %s: "+format+
-			". Nothing was done to what is there; check the VM's address and the bootstrap record",
-			append([]any{errIdentity, vmid, ip}, args...)...)
+			"%s. Nothing was done to what is there; check the VM's address and the bootstrap record",
+			append(append([]any{errIdentity, vmid, ip}, args...), hostDownNote(downHost))...)
 	}
 
 	name, lookupErr := k8sClient.NodeToDrain(ctx, ip, recorded)
@@ -87,7 +99,12 @@ func (app *App) identifyNode(
 		return id, nil
 	}
 
-	uuid, exists, err := app.proxmoxAPI().VMUUID(ctx, int(vmid))
+	uuid, exists, downHost, err := app.proxmoxAPI().VMUUID(ctx, int(vmid))
+	id.downHost = downHost
+	if downHost != "" {
+		app.Logger.Warn("the VM's Proxmox host is down; its settings were read from another host",
+			zap.Int("vmid", int(vmid)), zap.String("host", downHost))
+	}
 	if err != nil {
 		return refuse("the VM's identity could not be read from Proxmox: %w", err)
 	}
@@ -187,7 +204,7 @@ func (app *App) proveMachine(
 	refuse := func(format string, args ...any) error {
 		return fmt.Errorf("%w: VMID %d, at %s: "+format, append([]any{errIdentity, vmid, ip}, args...)...)
 	}
-	uuid, exists, err := app.proxmoxAPI().VMUUID(ctx, int(vmid))
+	uuid, exists, downHost, err := app.proxmoxAPI().VMUUID(ctx, int(vmid))
 	switch {
 	case err != nil:
 		return refuse("the VM's identity could not be read from Proxmox: %w", err)
@@ -199,9 +216,9 @@ func (app *App) proveMachine(
 	machine, err := read(probeCtx, ip)
 	switch {
 	case err != nil:
-		return fmt.Errorf("the machine at %s did not say which it is: %w", ip, err)
+		return fmt.Errorf("the machine at %s did not say which it is%s: %w", ip, hostDownNote(downHost), err)
 	case !strings.EqualFold(machine, uuid):
-		return refuse("the machine answering there is another one: system UUID %q, the VM has %q", machine, uuid)
+		return refuse("the machine answering there is another one: system UUID %q, the VM has %q%s", machine, uuid, hostDownNote(downHost))
 	}
 	return nil
 }

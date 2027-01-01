@@ -331,7 +331,7 @@ func (app *App) clusterMachines(
 
 	machines := make(map[string]types.VMID)
 	for _, vmid := range slices.Compact(vmids) {
-		uuid, exists, err := app.proxmoxAPI().VMUUID(ctx, int(vmid))
+		uuid, exists, _, err := app.proxmoxAPI().VMUUID(ctx, int(vmid))
 		if err != nil {
 			return nil, nil, fmt.Errorf("VMID %d could not be read from Proxmox (%w)", vmid, err)
 		}

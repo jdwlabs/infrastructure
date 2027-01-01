@@ -263,13 +263,15 @@ func (f *fakeTalos) ApplyConfigWithRetry(ctx context.Context, ip net.IP, _ strin
 type fakeProxmox struct {
 	gone []int
 	err  error
+	// down names the Proxmox host of every VM as down.
+	down string
 }
 
-func (f *fakeProxmox) VMUUID(_ context.Context, vmid int) (string, bool, error) {
+func (f *fakeProxmox) VMUUID(_ context.Context, vmid int) (string, bool, string, error) {
 	if f.err != nil || slices.Contains(f.gone, vmid) {
-		return "", false, f.err
+		return "", false, "", f.err
 	}
-	return "uuid-" + machineNames[strconv.Itoa(vmid)], true, nil
+	return "uuid-" + machineNames[strconv.Itoa(vmid)], true, f.down, nil
 }
 
 // liveCluster is a bootstrapped cluster of one control plane and two workers,

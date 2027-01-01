@@ -162,3 +162,14 @@ func TestRemoval_AllowFailedDrainRemovesAnyway(t *testing.T) {
 		})
 	}
 }
+
+func TestRunUp_SaysWhenTheProxmoxHostOfAFailedDrainIsDown(t *testing.T) {
+	c := newLiveCluster(t)
+	c.app.proxmox = &fakeProxmox{down: "pve2"}
+	c.failDrains(t)
+	c.planUp(t, worker1Address)
+
+	err := c.app.RunUp(context.Background(), false)
+
+	require.ErrorContains(t, err, "Proxmox host pve2 is down")
+}

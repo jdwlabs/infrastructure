@@ -976,10 +976,10 @@ func (m *mockUpgradeDeps) WaitForEtcdMembers(_ context.Context, ip net.IP, expec
 // the machine at its usual address reports.
 type upgradeProxmox struct{}
 
-func (upgradeProxmox) VMUUID(_ context.Context, vmid int) (string, bool, error) {
+func (upgradeProxmox) VMUUID(_ context.Context, vmid int) (string, bool, string, error) {
 	addresses := map[int]string{201: "192.168.1.21", 202: "192.168.1.22", 203: "192.168.1.23",
 		301: "192.168.1.41", 302: "192.168.1.42"}
-	return "uuid-" + addresses[vmid], addresses[vmid] != "", nil
+	return "uuid-" + addresses[vmid], addresses[vmid] != "", "", nil
 }
 
 // machine is the system UUID answering at an address.

@@ -658,9 +658,9 @@ func (app *App) removeNodeFromCluster(
 	}
 	if drainErr != nil {
 		if !app.Cfg.AllowFailedDrain {
-			return fmt.Errorf("drain VMID %d: %w; the node is not removed. Run the command again first, as pods "+
+			return fmt.Errorf("drain VMID %d%s: %w; the node is not removed. Run the command again first, as pods "+
 				"may only need longer, or raise --drain-timeout. To remove it undrained, pass --allow-failed-drain",
-				vmid, drainErr)
+				vmid, hostDownNote(identity.downHost), drainErr)
 		}
 		app.Logger.Warn("removing an undrained node", zap.Int("vmid", int(vmid)), zap.Error(drainErr))
 	}
