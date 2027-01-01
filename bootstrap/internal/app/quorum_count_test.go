@@ -5,6 +5,7 @@ import (
 	"net"
 	"testing"
 
+	"github.com/jdwlabs/infrastructure/bootstrap/internal/talos"
 	"github.com/jdwlabs/infrastructure/bootstrap/internal/types"
 	"github.com/stretchr/testify/require"
 )
@@ -97,4 +98,17 @@ func TestRemoval_LostQuorumNamesTheRecoveryRoute(t *testing.T) {
 		threeControlPlanes("127.0.0.10", "127.0.0.11", "127.0.0.12"), []types.VMID{202}, nil)
 
 	require.ErrorContains(t, err, `"Lost etcd quorum" in terraform/README.md`)
+}
+
+// talosctl reads a member ID as hexadecimal.
+func TestRemoval_UnknownMemberIsNamedAsTalosctlReadsIt(t *testing.T) {
+	c := newLiveCluster(t)
+	c.talos.members = append(etcdMembers("127.0.0.10", "127.0.0.11", "127.0.0.12"),
+		talos.EtcdMember{ID: 0x327e88294e54db55, Hostname: "talos-old"})
+
+	_, err := checkControlPlaneRemoval(context.Background(), c.talos,
+		threeControlPlanes("127.0.0.10", "127.0.0.11", "127.0.0.12"), []types.VMID{202}, nil)
+
+	require.ErrorContains(t, err, "327e88294e54db55 (talos-old)")
+	require.ErrorContains(t, err, "never one that")
 }
