@@ -574,3 +574,17 @@ func TestBuildTeeCore_WithFieldsInJSON(t *testing.T) {
 		t.Errorf("Expected 'vmid=200' in consoleOuput, got: %s", consoleOuput)
 	}
 }
+
+func TestConsoleAcceptsWritesWhenTheLogFileCannotBeWritten(t *testing.T) {
+	session, err := NewRunSession(&types.Config{LogDir: t.TempDir(), LogLevel: "info"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Stands in for a full disk: every later write to console.log fails.
+	session.Close(nil)
+
+	n, err := session.Console.Write([]byte("still applying\n"))
+	if err != nil || n != len("still applying\n") {
+		t.Fatalf("Write = %d, %v; a failed log write would kill Terraform", n, err)
+	}
+}

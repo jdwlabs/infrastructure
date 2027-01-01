@@ -96,7 +96,7 @@ func NewRunSession(cfg *types.Config) (*RunSession, error) {
 		StartTime:   now,
 		Logger:      logger,
 		AuditLog:    NewAuditLogger(auditFile),
-		Console:     io.MultiWriter(terminal, consoleFile),
+		Console:     io.MultiWriter(terminal, lossyWriter{consoleFile}),
 		ConsoleFile: consoleFile,
 		NoColor:     cfg.NoColor,
 		Config:      cfg,
