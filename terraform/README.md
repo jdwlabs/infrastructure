@@ -213,7 +213,9 @@ take the new machines for already bootstrapped.
 
 `--force` skips the final confirmation and the graceful VM stop. It does not
 override a refusal, retry a failed apply with a fresh plan, or put a time limit
-on the destroy itself.
+on the destroy itself. That holds for `talops infra destroy` too: neither
+command ever runs `terraform destroy`, which would plan afresh past every check.
+Run the command again instead, which plans and checks anew.
 
 ### Stopping a run
 

@@ -80,7 +80,7 @@ func TestCancelKillsAHangingTerraformAfterTheLimit(t *testing.T) {
 `+waitForever)
 
 	started := time.Now()
-	err := cancelOnceReady(t, dir, func(ctx context.Context) error { return runner.Destroy(ctx) })
+	err := cancelOnceReady(t, dir, func(ctx context.Context) error { return runner.Apply(ctx, "plan") })
 
 	require.ErrorIs(t, err, context.Canceled)
 	assert.GreaterOrEqual(t, time.Since(started), time.Second)
