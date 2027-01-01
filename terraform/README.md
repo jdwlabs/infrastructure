@@ -342,11 +342,13 @@ all and cannot be split, do one worker at a time by hand:
 
 1. `kubectl drain <node> --ignore-daemonsets --delete-emptydir-data`
 2. `terraform apply -target='<address of that worker>'`
-3. `talosctl -n <its new address> apply-config --insecure \
+3. `kubectl delete node <node>`: the new VM registers under a new name, and the
+   old entry stays cordoned, which the automatic clean-up leaves alone
+4. `talosctl -n <its new address> apply-config --insecure \
    --file clusters/<cluster>/nodes/node-worker-<vmid>.yaml`, having compared
    `qm config <vmid>` with `talosctl -n <its new address> get systeminformation
    --insecure`
-4. Wait for the node to be Ready, `kubectl uncordon` it, and wait for Longhorn.
+5. Wait for the new node to be Ready, and for Longhorn.
 
 ### Lost etcd quorum
 
@@ -418,7 +420,8 @@ that node object (`kubectl delete node <node>`) and run again.
 
 `reconcile` asks the same of Proxmox and of the machine before it sends a config
 to one: every node it is about to reconfigure before it changes any, and each
-again just before its config goes. A new machine in maintenance mode gives its
+again just before its config goes. `reconcile --plan` asks it of every recorded
+node and prints which are their VMs. A new machine in maintenance mode gives its
 system UUID over the same unauthenticated API that takes its first config, so it
 is asked before every attempt. No match, or no answer, sends it nothing and stops
 the run. The answer of a machine in maintenance mode is not authenticated: it
@@ -431,6 +434,40 @@ again before the cordon, before the upgrade, after the reboot and before the
 uncordon: the machine at the address, and the Kubernetes node of the name it acts
 on, must both be the VM. A failure names the nodes already upgraded and says
 whether one is left cordoned.
+
+### New configs for running nodes
+
+`reconcile` and `up` give nodes their new configs one at a time: workers first,
+then control planes, so that a change which breaks a node shows on one that
+holds no etcd member. The plan lists them and says which of them reboot, as each
+node itself answers a dry run. A node that reboots is cordoned and drained
+first. A node that does not is sent its config so that Talos refuses it rather
+than reboot.
+
+Before the first node, and again before each, the cluster must be able to spare
+it: every other recorded node is a Ready Kubernetes node, and for a control
+plane the other etcd members must keep quorum and answer with no alarm (with
+fewer than three control planes, all must). A node that reboots also needs every
+Longhorn volume healthy.
+
+The next node gets its config only once the last is back, within 10 minutes: it
+is its VM, Talos says it is running and ready, Kubernetes reports it Ready, after
+a reboot under a new boot ID, and a control plane answers as an etcd member with
+no alarm. Then it is uncordoned and Longhorn must be healthy. A change without a
+reboot is judged after 30 seconds, so a fault that shows later is not caught. At
+the first node that does not come back the run stops, names the nodes done and
+not yet given a config, and says whether one is left cordoned. A node is recorded
+as done only once it is back, so the next `reconcile` starts with it; uncordon it
+yourself if it was left cordoned, as that run will not.
+
+`talops reconcile --nodes <address>[,<address>]` gives new configs to those nodes
+only. It does not limit nodes being added or removed.
+
+A change of Kubernetes version belongs to `talops upgrade-k8s`: applied this way,
+kubelets on workers would move before the API server.
+
+The first bootstrap of a cluster does not wait like this, as there is no health
+to protect yet.
 
 ### Failed drains
 

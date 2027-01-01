@@ -172,6 +172,8 @@ func reconcileCmd(a *app.App) *cobra.Command {
 	}
 	cmd.Flags().BoolVarP(&planMode, "plan", "p", false, "Show changes without applying")
 	cmd.Flags().BoolVar(&generateOnly, "generate-only", false, "Regenerate node config YAMLs from templates without contacting nodes")
+	cmd.Flags().StringVar(&a.Cfg.ReconcileNodes, "nodes", "",
+		"Comma-separated addresses of the only nodes to give new configs (default: all that have one)")
 	allowFailedDrainFlag(cmd, a)
 	return cmd
 }

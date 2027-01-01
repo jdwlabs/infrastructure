@@ -228,12 +228,27 @@ func (app *App) RunReconcile(ctx context.Context) error {
 	}
 
 	app.keepNodes(plan)
+	if err := selectNodes(plan, deployed, cfg.ReconcileNodes); err != nil {
+		return err
+	}
+
+	sortForUpdate(plan.UpdateConfigs, desired)
+
+	// Asked before the plan is shown, so that it says what reboots.
+	var assessErr error
+	if deployed.BootstrapCompleted && (cfg.PlanMode || !cfg.DryRun) {
+		plan.Reboots, assessErr = app.assessUpdates(ctx, plan, desired, deployed, stateMgr, talosClient)
+	}
 
 	app.DisplayPlan(plan)
 
 	if cfg.PlanMode {
 		app.Logger.Info("plan mode - exiting without changes")
-		return nil
+		return errors.Join(app.checkIdentities(ctx, deployed, app.removalAPI(talosClient)), assessErr)
+	}
+	if assessErr != nil {
+		return fmt.Errorf("%w\nNo node was changed. If a server is off, start its VM or take it out of the tfvars. "+
+			"Then run `talops reconcile` again", assessErr)
 	}
 
 	// Backfill template hashes for unchanged nodes: state files written before
@@ -1086,59 +1101,12 @@ func (app *App) executePlan(
 	// Phase 7: Update configs
 	if len(plan.UpdateConfigs) > 0 {
 		app.Logger.Info("updating configurations", zap.Int("count", len(plan.UpdateConfigs)))
-		nodes := app.removalAPI(talosClient)
-		var configured []types.VMID
-
-		for _, vmid := range plan.UpdateConfigs {
-			spec, exists := desired[vmid]
-			if !exists {
-				continue
-			}
-
-			if cfg.DryRun {
+		if cfg.DryRun {
+			for _, vmid := range plan.UpdateConfigs {
 				app.Logger.Info("would update config", zap.Int("vmid", int(vmid)))
-				continue
 			}
-
-			nodeIP := recordedIP(deployed, vmid)
-
-			if nodeIP == nil {
-				app.Logger.Warn("cannot update config - node IP not found", zap.Int("vmid", int(vmid)))
-				continue
-			}
-
-			if _, err := talosClient.GenerateNodeConfig(ctx, spec, cfg.SecretsDir); err != nil {
-				app.Logger.Warn("failed to regenerate config for node", zap.Int("vmid", int(vmid)), zap.Error(err))
-				continue
-			}
-
-			configPath := stateMgr.NodeConfigPath(vmid, spec.Role)
-			app.Logger.Info("applying updated config", zap.Int("vmid", int(vmid)))
-
-			// Again, as the run has taken its time since the vetting.
-			if err := app.proveMachine(ctx, vmid, nodeIP, nodes.SystemUUID); err != nil {
-				if saveErr := stateMgr.Save(ctx, deployed); saveErr != nil {
-					app.Logger.Warn("failed to save state", zap.Error(saveErr))
-				}
-				return fmt.Errorf("%w\nReconfigured by this run: VMIDs %v. VMID %d and any after it got no new config. "+
-					"%s, then run `talops reconcile` again",
-					unproven(err, vmid, nodeIP), configured, vmid, identityCheck(vmid, nodeIP))
-			}
-			if err := nodes.ApplyConfig(ctx, nodeIP, configPath, false); err != nil {
-				app.Logger.Warn("failed to apply updated config", zap.Int("vmid", int(vmid)), zap.Error(err))
-				continue
-			}
-
-			configHash, hashErr := talos.HashFile(configPath)
-			if hashErr != nil {
-				app.Logger.Warn("failed to hash config file", zap.Int("vmid", int(vmid)), zap.Error(hashErr))
-			}
-			templateHash, hashErr := talosClient.NodeTemplateHash(spec)
-			if hashErr != nil {
-				app.Logger.Warn("failed to compute template hash", zap.Int("vmid", int(vmid)), zap.Error(hashErr))
-			}
-			stateMgr.UpdateNodeState(deployed, vmid, nodeIP.String(), configHash, templateHash, spec.Role)
-			configured = append(configured, vmid)
+		} else if err := app.updateConfigs(ctx, plan, desired, deployed, stateMgr, talosClient, k8sClient); err != nil {
+			return err
 		}
 	}
 

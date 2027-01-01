@@ -8,6 +8,7 @@ import (
 
 	"github.com/cosi-project/runtime/pkg/safe"
 	"github.com/siderolabs/talos/pkg/machinery/resources/hardware"
+	"github.com/siderolabs/talos/pkg/machinery/resources/runtime"
 )
 
 // ErrIdentity marks a machine that could not be proved to be the VM it stands
@@ -43,4 +44,23 @@ func (c *Client) systemUUID(ctx context.Context, ip net.IP, insecure bool) (stri
 		return "", fmt.Errorf("read the system information of %s: %w", ip, err)
 	}
 	return info.TypedSpec().UUID, nil
+}
+
+// MachineReady fails unless the machine at ip says it is running and ready.
+func (c *Client) MachineReady(ctx context.Context, ip net.IP) error {
+	tc, err := c.getClient(ctx, ip, false)
+	if err != nil {
+		return fmt.Errorf("create talos client: %w", err)
+	}
+	defer func() { _ = tc.Close() }()
+
+	status, err := safe.StateGetByID[*runtime.MachineStatus](ctx, tc.State(), runtime.MachineStatusID)
+	if err != nil {
+		return fmt.Errorf("read the machine status of %s: %w", ip, err)
+	}
+	spec := status.TypedSpec()
+	if spec.Stage != runtime.MachineStageRunning || !spec.Status.Ready {
+		return fmt.Errorf("%s says it is %s and not ready: %v", ip, spec.Stage, spec.Status.UnmetConditions)
+	}
+	return nil
 }

@@ -637,6 +637,11 @@ five Proxmox nodes without copying data — this is the key benefit over the per
 8. Update state file
 ```
 
+New configs for running nodes go one at a time, workers first. Each node is asked
+whether it would reboot (and drained if so), and the next one waits until it is
+its VM again, ready in Talos and Kubernetes, and healthy in etcd and Longhorn
+(see `terraform/README.md`, "New configs for running nodes").
+
 ### 3. Scale In (Remove Workers)
 
 ```

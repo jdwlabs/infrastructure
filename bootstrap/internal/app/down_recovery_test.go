@@ -288,6 +288,8 @@ func (c *liveCluster) reconcilable(t *testing.T) {
 		mgr.SetNodeTemplateHash(deployed, vmid, spec.Role, hash)
 	}
 	c.record(t, *deployed)
+	// The plan asks each node to be reconfigured what that takes.
+	c.generatesConfigs(t)
 }
 
 func TestRunUp_ReconcileLeavesNodesWhoseVMThePlanKeeps(t *testing.T) {
