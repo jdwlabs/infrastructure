@@ -260,7 +260,8 @@ the drain leaves that node cordoned.
 
 The check counts an etcd member only if that control plane itself answers, within
 10 seconds, that it has a leader and no errors. A listed but dead member does not
-count. While control planes are leaving or being replaced, every etcd member must
+count. etcd reports its alarms on every member, so a `NOSPACE` alarm does not
+disqualify any, and a `CORRUPT` alarm only the member it names. While control planes are leaving or being replaced, every etcd member must
 match a control plane in the bootstrap record: remove a stale one with
 `talosctl -n <control-plane-ip> etcd remove-member <id>`, or correct the address
 in the record.
