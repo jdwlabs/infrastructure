@@ -335,6 +335,9 @@ func (c *Client) checkReadyByIP(ctx context.Context, ip net.IP, role types.Role)
 	return c.checkReady(ctx, tc, role)
 }
 
+// ErrEtcdStarted means etcd refused to be started because it already was.
+var ErrEtcdStarted = errors.New("etcd was already started")
+
 func (c *Client) BootstrapEtcd(ctx context.Context, ip net.IP) error {
 	tc, err := c.getClient(ctx, ip, false)
 	if err != nil {
@@ -345,8 +348,7 @@ func (c *Client) BootstrapEtcd(ctx context.Context, ip net.IP) error {
 	if err := tc.Bootstrap(ctx, &machine.BootstrapRequest{}); err != nil {
 		talosErr := ParseTalosError(err)
 		if talosErr != nil && talosErr.Code == ErrAlreadyBootstrapped {
-			// Already bootstrapped is success
-			return nil
+			return fmt.Errorf("%w: %w", ErrEtcdStarted, err)
 		}
 		return fmt.Errorf("failed to bootstrap etcd: %w", err)
 	}

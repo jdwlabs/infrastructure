@@ -29,6 +29,8 @@ type removalTalos interface {
 	DryRunConfig(ctx context.Context, ip net.IP, configPath string) (reboot bool, err error)
 	ApplyRunningConfig(ctx context.Context, ip net.IP, configPath string, reboot bool) error
 	MachineReady(ctx context.Context, ip net.IP) error
+	BootstrapEtcd(ctx context.Context, ip net.IP) error
+	WaitForEtcdHealthy(ctx context.Context, ip net.IP, maxWait time.Duration) error
 	ApplyConfigWithRetry(ctx context.Context, ip net.IP, configPath string, role types.Role, maxAttempts int, proof talos.Proof) error
 }
 

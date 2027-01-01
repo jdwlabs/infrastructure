@@ -516,7 +516,47 @@ A change of Kubernetes version belongs to `talops upgrade-k8s`: applied this way
 kubelets on workers would move before the API server.
 
 The first bootstrap of a cluster does not wait like this, as there is no health
-to protect yet.
+to protect yet. So a run whose record says the cluster was never started asks
+each control plane address for etcd members first, and stops before any config
+if one answers, or if etcd says it was already started.
+
+### A first start that stopped
+
+A first start that stops after etcd was started, by Ctrl-C or the 5 minute limit,
+leaves a record that says the cluster was never started, and every later run
+refuses it. `talops` does not guess whether such a record is current: an old copy
+of one looks the same. Check by hand, and stop at the first check that fails.
+**These steps have not been tried on a real cluster.**
+
+Use this cluster's own login for every `talosctl` command:
+`--talosconfig clusters/<cluster>/secrets/talosconfig -e <address> -n <address>`.
+
+1. Open `clusters/<cluster>/state/bootstrap-state.json` and keep a copy.
+   `control_planes` must list at least one node, with its `vmid` and `ip`. If the
+   file is a backup or from another machine, stop: find the current one.
+2. For every node it lists, the UUID in `qm config <vmid>` (the `smbios1` line) on
+   its Proxmox host must be the one `talosctl ... get systeminformation -o yaml`
+   reports at its address.
+3. `talosctl ... etcd members` on the first listed control plane must answer and
+   list at least one member, and every member must be at the address of a listed
+   control plane. Stop if it errors, lists none or lists any other.
+4. No control plane may run workloads. Fetch a login into a file of its own, and
+   delete the file afterwards:
+
+   ```bash
+   talosctl ... kubeconfig ./first-start.kubeconfig --merge=false
+   kubectl --kubeconfig ./first-start.kubeconfig --server=https://<address>:6443 \
+     get namespaces,pods,pvc -A
+   ```
+
+   Expect only the namespaces of a new cluster, created when you started it, pods
+   in `kube-system` only and no volume claim. Stop at anything else, or if the API
+   does not answer.
+5. Set `"bootstrap_completed": true` in the record.
+6. The first start had not got to the load balancer: `talops haproxy apply`. The
+   control plane endpoint must resolve to it from this machine.
+7. `talops reconcile --plan`: it may add nodes. Stop at any update or removal.
+   Then `talops reconcile`.
 
 ### Failed drains
 

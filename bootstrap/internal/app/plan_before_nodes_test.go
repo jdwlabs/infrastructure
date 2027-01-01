@@ -135,6 +135,8 @@ type fakeTalos struct {
 	unready func(address string) bool
 	// alarms is what etcd reports at an address.
 	alarms map[string]string
+	// bootstrapErr fails starting etcd, and etcdWaitErr the wait for it.
+	bootstrapErr, etcdWaitErr error
 	// applyErr fails every config sent to a running node.
 	applyErr error
 	// afterDryRun runs once a node has been asked what a config takes.
@@ -288,6 +290,15 @@ func (f *fakeTalos) MachineReady(_ context.Context, ip net.IP) error {
 		return errors.New("not ready")
 	}
 	return nil
+}
+
+func (f *fakeTalos) BootstrapEtcd(_ context.Context, ip net.IP) error {
+	f.record("talos bootstrap " + ip.String())
+	return f.bootstrapErr
+}
+
+func (f *fakeTalos) WaitForEtcdHealthy(context.Context, net.IP, time.Duration) error {
+	return f.etcdWaitErr
 }
 
 // errApplied stops a run once the stand-in has taken a config.

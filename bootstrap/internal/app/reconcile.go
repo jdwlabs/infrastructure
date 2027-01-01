@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"os"
+	"path/filepath"
 	"slices"
 	"sort"
 	"time"
@@ -425,10 +427,19 @@ func (app *App) executeBootstrap(
 ) (types.VMID, error) {
 	cfg := app.Cfg
 
+	// Before any config is sent: a first start skips every wait between nodes.
+	if !cfg.DryRun {
+		if err := app.refuseStartedCluster(ctx, app.removalAPI(talosClient), desired, deployed, live); err != nil {
+			return 0, err
+		}
+	}
+
 	app.Logger.Info("executing bootstrap")
 	audit("BOOTSTRAP-START", fmt.Sprintf("control_planes=%d workers=%d", len(plan.AddControlPlanes), len(plan.AddWorkers)))
 
-	if len(plan.AddControlPlanes) > 0 {
+	// A recorded control plane may already run etcd, so one is never started on
+	// another node while it is listed.
+	if len(plan.AddControlPlanes) > 0 && len(deployed.ControlPlanes) == 0 {
 		// Fresh bootstrap: deploy the first CP then bootstrap etcd on it
 		firstVMID := plan.AddControlPlanes[0]
 		spec := desired[firstVMID]
@@ -450,8 +461,7 @@ func (app *App) executeBootstrap(
 			app.Logger.Error("bootstrap first control plane failed", zap.Int("vmid", int(firstVMID)), zap.Error(err))
 			return 0, fmt.Errorf("bootstrap first CP: %w", err)
 		}
-
-		if err := app.bootstrapEtcdAndWait(ctx, talosClient, newIP, firstVMID); err != nil {
+		if err := app.bootstrapEtcdAndWait(ctx, talosClient, stateMgr, deployed, newIP, firstVMID); err != nil {
 			return 0, err
 		}
 
@@ -484,7 +494,7 @@ func (app *App) executeBootstrap(
 		app.Logger.Info("bootstrapping etcd on already-deployed control plane",
 			zap.String("ip", firstCP.IP.String()), zap.Int("vmid", int(firstCP.VMID)))
 
-		if err := app.bootstrapEtcdAndWait(ctx, talosClient, firstCP.IP, firstCP.VMID); err != nil {
+		if err := app.bootstrapEtcdAndWait(ctx, talosClient, stateMgr, deployed, firstCP.IP, firstCP.VMID); err != nil {
 			return 0, err
 		}
 
@@ -510,15 +520,76 @@ func (app *App) executeBootstrap(
 	return 0, nil
 }
 
+// refuseStartedCluster stops a first start if etcd answers with members at the
+// address of any control plane: the record is then wrong, and a run going by it
+// would send configs to a running cluster without waiting for any node.
+func (app *App) refuseStartedCluster(
+	ctx context.Context,
+	nodes removalTalos,
+	desired map[types.VMID]*types.NodeSpec,
+	deployed *types.ClusterState,
+	live map[types.VMID]*types.LiveNode,
+) error {
+	var addresses []net.IP
+	add := func(ip net.IP) {
+		if ip != nil && !slices.ContainsFunc(addresses, ip.Equal) {
+			addresses = append(addresses, ip)
+		}
+	}
+	for _, cp := range deployed.ControlPlanes {
+		add(cp.IP)
+	}
+	for _, vmid := range slices.Sorted(maps.Keys(desired)) {
+		if node, found := live[vmid]; found && desired[vmid].Role == types.RoleControlPlane {
+			add(node.IP)
+		}
+	}
+	// A machine not yet started, or still blank, does not answer this.
+	for _, ip := range addresses {
+		probeCtx, cancel := context.WithTimeout(ctx, controlPlaneProbeTimeout)
+		members, err := nodes.GetEtcdMembers(probeCtx, ip)
+		cancel()
+		if err == nil && len(members) > 0 {
+			return app.startedCluster(fmt.Sprintf("etcd at %s answers with %d member(s)", ip, len(members)))
+		}
+	}
+	return ctx.Err()
+}
+
+func (app *App) startedCluster(answer string) error {
+	record := filepath.Join("clusters", app.Cfg.ClusterName, "state", "bootstrap-state.json")
+	return fmt.Errorf("the bootstrap record of cluster %q says it was never started, but %s. Nothing more was "+
+		"sent, and no flag gets past this.\nIf this is the new cluster whose first start stopped, record that by "+
+		"hand: follow \"A first start that stopped\" in terraform/README.md. It checks that this is that cluster "+
+		"and ends with setting \"bootstrap_completed\": true in %s. Otherwise this is the wrong record or the "+
+		"wrong cluster: restore the right record", app.Cfg.ClusterName, answer, record)
+}
+
 // bootstrapEtcdAndWait runs etcd bootstrap on a control plane and waits for it to be healthy.
-func (app *App) bootstrapEtcdAndWait(ctx context.Context, talosClient *talos.Client, ip net.IP, vmid types.VMID) error {
+func (app *App) bootstrapEtcdAndWait(
+	ctx context.Context,
+	talosClient *talos.Client,
+	stateMgr *state.Manager,
+	deployed *types.ClusterState,
+	ip net.IP,
+	vmid types.VMID,
+) error {
+	nodes := app.removalAPI(talosClient)
+	// Saved first, as a run stopped from here on leaves a cluster that can only
+	// be recognised by a record that names its node.
+	if err := stateMgr.Save(ctx, deployed); err != nil {
+		return fmt.Errorf("save state before starting etcd: %w", err)
+	}
 	app.Logger.Info("bootstrapping etcd on first control plane", zap.String("ip", ip.String()), zap.Int("vmid", int(vmid)))
-	if err := talosClient.BootstrapEtcd(ctx, ip); err != nil {
+	if err := nodes.BootstrapEtcd(ctx, ip); err != nil {
+		if errors.Is(err, talos.ErrEtcdStarted) {
+			return app.startedCluster(fmt.Sprintf("etcd at %s says it was already started", ip))
+		}
 		app.Logger.Error("etcd bootstrap failed", zap.String("ip", ip.String()), zap.Int("vmid", int(vmid)), zap.Error(err))
 		return fmt.Errorf("bootstrap etcd: %w", err)
 	}
 
-	if err := talosClient.WaitForEtcdHealthy(ctx, ip, 5*time.Minute); err != nil {
+	if err := nodes.WaitForEtcdHealthy(ctx, ip, 5*time.Minute); err != nil {
 		app.Logger.Error("etcd health check timed out", zap.String("ip", ip.String()), zap.Int("vmid", int(vmid)), zap.Error(err))
 		return fmt.Errorf("wait for etcd healthy: %w", err)
 	}
