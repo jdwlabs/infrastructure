@@ -24,7 +24,9 @@ var (
 	nodeBackPoll    = 10 * time.Second
 	// configSettle is how long a change applied without a reboot is given to
 	// restart what it restarts, before the node is judged.
-	configSettle = 30 * time.Second
+	// Kubernetes takes some 40 to 50 seconds to notice a dead kubelet, so this
+	// has to be longer for a node to be judged by it.
+	configSettle = 75 * time.Second
 )
 
 // updateOrder is the order nodes get new configs in: workers first, so that a

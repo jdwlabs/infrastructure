@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jdwlabs/infrastructure/bootstrap/internal/kubectl"
 	"github.com/jdwlabs/infrastructure/bootstrap/internal/state"
@@ -242,4 +243,9 @@ func TestUpdateConfigs_NamesTheWayByHandWhenItCannotSpareANode(t *testing.T) {
 
 	require.ErrorContains(t, err, "cannot spare VMID 301")
 	assert.ErrorContains(t, err, "talosctl -n 127.0.0.21 apply-config --file clusters/test/nodes/node-worker-301.yaml --dry-run")
+}
+
+func TestConfigSettle_OutlastsKubernetesNoticingADeadKubelet(t *testing.T) {
+	assert.GreaterOrEqual(t, configSettle, 60*time.Second)
+	assert.LessOrEqual(t, configSettle, 90*time.Second)
 }
