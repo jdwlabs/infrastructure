@@ -9,6 +9,9 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -485,6 +488,32 @@ type EtcdStatus struct {
 	Errors   []string
 }
 
+// etcd prints an alarm as a protobuf message, which leaves a zero ID out.
+var (
+	etcdAlarm       = regexp.MustCompile(`\balarm:\s*([A-Z]+)`)
+	etcdAlarmMember = regexp.MustCompile(`\bmemberID:\s*(\d+)`)
+)
+
+// toleratesAlarm reports whether an entry of Errors is an alarm that says nothing
+// against this member's vote. etcd replicates its alarms, so every member lists
+// every one: counting them would make one full or corrupt member silence all.
+func (s EtcdStatus) toleratesAlarm(entry string) bool {
+	alarm := etcdAlarm.FindStringSubmatch(entry)
+	if alarm == nil {
+		return false
+	}
+	switch alarm[1] {
+	case "NOSPACE":
+		// Writes are refused, but every member still votes and members can change.
+		return true
+	case "CORRUPT":
+		// The data of the named member cannot be trusted; none named, none can.
+		member := etcdAlarmMember.FindStringSubmatch(entry)
+		return member != nil && member[1] != "0" && member[1] != strconv.FormatUint(s.MemberID, 10)
+	}
+	return false
+}
+
 // Healthy returns why the member cannot be counted towards quorum, or nil.
 func (s EtcdStatus) Healthy() error {
 	switch {
@@ -492,8 +521,9 @@ func (s EtcdStatus) Healthy() error {
 		return errors.New("it is a learner, which does not vote")
 	case s.Leader == 0:
 		return errors.New("it sees no etcd leader")
-	case len(s.Errors) > 0:
-		return fmt.Errorf("it reports: %s", strings.Join(s.Errors, "; "))
+	}
+	if problems := slices.DeleteFunc(slices.Clone(s.Errors), s.toleratesAlarm); len(problems) > 0 {
+		return fmt.Errorf("it reports: %s", strings.Join(problems, "; "))
 	}
 	return nil
 }
