@@ -2,13 +2,16 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/jdwlabs/infrastructure/bootstrap/internal/kubectl"
@@ -229,12 +232,14 @@ func (app *App) execTalosctlAudited(args []string, envExtra string) ([]byte, err
 	return cmd.CombinedOutput()
 }
 
-// SweepStaleNodes removes NotReady K8s node objects that don't belong to any
-// node in the desired state. Returns the count of nodes deleted and any errors.
+// SweepStaleNodes deletes the Kubernetes node objects that are left over from
+// machines that no longer exist. An address says nothing about that, as DHCP
+// moves them, so a node goes only if it is NotReady, not cordoned, listed at no
+// recorded address and proved to be none of the cluster's VMs. In doubt it stays.
 func (app *App) SweepStaleNodes(
 	ctx context.Context,
 	k8sClient *kubectl.Client,
-	_ map[types.VMID]*types.NodeSpec,
+	desired map[types.VMID]*types.NodeSpec,
 	deployed *types.ClusterState,
 ) (int, error) {
 	nodes, err := k8sClient.GetParsedNodes(ctx)
@@ -242,34 +247,49 @@ func (app *App) SweepStaleNodes(
 		return 0, fmt.Errorf("get parsed nodes: %w", err)
 	}
 
-	// Build set of IPs that belong to actively desired nodes
-	desiredIPs := make(map[string]bool)
-	for _, cp := range deployed.ControlPlanes {
-		if cp.IP != nil {
-			desiredIPs[cp.IP.String()] = true
-		}
+	recorded := make(map[string]bool)
+	for _, address := range recordedAddresses(deployed) {
+		recorded[address.String()] = true
 	}
-	for _, w := range deployed.Workers {
-		if w.IP != nil {
-			desiredIPs[w.IP.String()] = true
-		}
+	keep := func(node kubectl.KubeNode, why string) {
+		_, _ = fmt.Fprintf(app.Session.Console, "Kept node %s (%s, %s): %s. If its machine is gone for good: "+
+			"kubectl --context %s delete node %s\n", node.Name, node.IP, node.Status, why, app.Cfg.ClusterName, node.Name)
 	}
 
+	var candidates []kubectl.KubeNode
+	for _, node := range nodes {
+		switch {
+		case strings.HasPrefix(node.Status, "Ready") || recorded[node.IP]:
+		case node.Status != "NotReady":
+			keep(node, "it is cordoned or in another state than NotReady")
+		default:
+			candidates = append(candidates, node)
+		}
+	}
+	if len(candidates) == 0 {
+		return 0, nil
+	}
+
+	machines, uuids, doubt := app.clusterMachines(ctx, k8sClient, desired, deployed)
 	var deleted int
 	var errs []string
-	for _, node := range nodes {
-		if node.Status == "Ready" {
+	for _, node := range candidates {
+		uuid := strings.ToLower(uuids[node.Name])
+		switch {
+		case doubt != nil:
+			keep(node, doubt.Error())
+			continue
+		case uuid == "":
+			keep(node, "it reports no system UUID")
 			continue
 		}
-		if desiredIPs[node.IP] {
+		if vmid, ok := machines[uuid]; ok {
+			keep(node, fmt.Sprintf("it is VMID %d", vmid))
 			continue
 		}
 
 		if app.Cfg.DryRun {
-			app.Logger.Info("would delete stale node",
-				zap.String("node", node.Name),
-				zap.String("ip", node.IP),
-				zap.String("status", node.Status))
+			_, _ = fmt.Fprintf(app.Session.Console, "Would delete stale node %s (%s)\n", node.Name, node.IP)
 			deleted++
 			continue
 		}
@@ -292,6 +312,43 @@ func (app *App) SweepStaleNodes(
 		return deleted, fmt.Errorf("failed to delete %d stale node(s): %s", len(errs), strings.Join(errs, "; "))
 	}
 	return deleted, nil
+}
+
+// clusterMachines maps the system UUID of every VM the record or the tfvars name
+// to its VMID, and every node to the UUID it reports. An error means that no
+// node can be proved to be none of them.
+func (app *App) clusterMachines(
+	ctx context.Context,
+	k8sClient *kubectl.Client,
+	desired map[types.VMID]*types.NodeSpec,
+	deployed *types.ClusterState,
+) (map[string]types.VMID, map[string]string, error) {
+	vmids := slices.Collect(maps.Keys(desired))
+	for _, node := range slices.Concat(deployed.ControlPlanes, deployed.Workers) {
+		vmids = append(vmids, node.VMID)
+	}
+	slices.Sort(vmids)
+
+	machines := make(map[string]types.VMID)
+	for _, vmid := range slices.Compact(vmids) {
+		uuid, exists, err := app.proxmoxAPI().VMUUID(ctx, int(vmid))
+		if err != nil {
+			return nil, nil, fmt.Errorf("VMID %d could not be read from Proxmox (%w)", vmid, err)
+		}
+		if exists {
+			machines[strings.ToLower(uuid)] = vmid
+		}
+	}
+	// Not one of them existing points at the wrong Proxmox rather than at a
+	// cluster without machines.
+	if len(machines) == 0 {
+		return nil, nil, errors.New("the Proxmox cluster has none of these VMs")
+	}
+	uuids, err := k8sClient.NodeSystemUUIDs(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("the system UUIDs of the nodes could not be read (%w)", err)
+	}
+	return machines, uuids, nil
 }
 
 // VerifyCluster performs post-reconciliation health checks
