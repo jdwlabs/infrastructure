@@ -499,3 +499,13 @@ func BenchmarkIsMaintenanceModeError(b *testing.B) {
 		isMaintenanceModeError(err)
 	}
 }
+
+// A machine that could not be asked who it is must not pass for configured.
+func TestApplyConfigWithRetry_StopsAtAMachineThatAcceptsNeitherLogin(t *testing.T) {
+	c := NewClient(types.TestConfig())
+	refused := func(context.Context, bool) error { return errors.New("remote error: tls: certificate required") }
+
+	err := c.ApplyConfigWithRetry(context.Background(), net.ParseIP("192.168.1.201"), "unused", types.RoleWorker, 3, refused)
+
+	require.ErrorContains(t, err, "accepts neither maintenance mode nor this cluster's certificates")
+}
