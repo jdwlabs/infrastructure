@@ -5,9 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"os/signal"
 	"strings"
-	"syscall"
 
 	"github.com/jdwlabs/infrastructure/bootstrap/internal/app"
 	"github.com/jdwlabs/infrastructure/bootstrap/internal/secrets"
@@ -174,7 +172,7 @@ func secretsAddDeviceCmd(a *app.App) *cobra.Command {
 		Short: "Grant a device's age key access and re-key the vault",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			ctx, cancel := signalContext()
 			defer cancel()
 			if err := a.Vault.Available(); err != nil {
 				return err

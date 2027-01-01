@@ -4,9 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/signal"
 	"path/filepath"
-	"syscall"
 
 	"github.com/jdwlabs/infrastructure/bootstrap/internal/app"
 	"github.com/jdwlabs/infrastructure/bootstrap/internal/state"
@@ -143,7 +141,7 @@ func bootstrapCmd(a *app.App) *cobra.Command {
 		Use:   "bootstrap",
 		Short: "Initial cluster deployment",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			ctx, cancel := signalContext()
 			defer cancel()
 			return a.RunReconcile(ctx)
 		},
@@ -157,7 +155,7 @@ func reconcileCmd(a *app.App) *cobra.Command {
 		Use:   "reconcile",
 		Short: "Reconcile cluster with terraform.tfvars",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			ctx, cancel := signalContext()
 			defer cancel()
 
 			if planMode {
@@ -272,7 +270,7 @@ func infraDeployCmd(a *app.App) *cobra.Command {
 		Use:   "deploy",
 		Short: "Deploy or update cluster infrastructure",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			ctx, cancel := signalContext()
 			defer cancel()
 
 			tfDir, err := a.ResolveTerraformDir()
@@ -298,7 +296,7 @@ func infraDestroyCmd(a *app.App) *cobra.Command {
 		Use:   "destroy",
 		Short: "Destroy cluster infrastructure",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			ctx, cancel := signalContext()
 			defer cancel()
 
 			tfDir, err := a.ResolveTerraformDir()
@@ -320,7 +318,7 @@ func infraPlanCmd(a *app.App) *cobra.Command {
 		Use:   "plan",
 		Short: "Preview infrastructure changes without applying",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			ctx, cancel := signalContext()
 			defer cancel()
 
 			tfDir, err := a.ResolveTerraformDir()
@@ -380,7 +378,7 @@ the question and are drained and reset after it. A failed etcd quorum, Talos or
 kubeconfig check, a plan that cannot be read, or one deleting VMs the bootstrap
 record does not list, stops the run before that.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			ctx, cancel := signalContext()
 			defer cancel()
 			return a.RunUp(ctx, skipInfra)
 		},
@@ -403,7 +401,7 @@ ghost nodes left behind by previous scaling tests or interrupted operations.
 
 Use --dry-run to preview which nodes would be deleted.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			ctx, cancel := signalContext()
 			defer cancel()
 			return a.RunPruneNodes(ctx)
 		},
@@ -440,7 +438,7 @@ waits for Longhorn volume health before proceeding to the next worker.
 On any failure the run aborts immediately. Follow the advice in the error
 message about the affected node.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			ctx, cancel := signalContext()
 			defer cancel()
 
 			if planMode {
@@ -484,7 +482,7 @@ their disks. Other machines in the same Terraform state are left alone.
 Terraform plans the destroy first. Nodes are drained and VMs stopped only once
 that plan is accepted and confirmed. Use --dry-run to stop after the plan.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			ctx, cancel := signalContext()
 			defer cancel()
 			return a.RunDown(ctx, skipDrain, force)
 		},
