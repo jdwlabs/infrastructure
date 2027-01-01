@@ -121,20 +121,32 @@ func (c *Client) NodeToDrain(ctx context.Context, ip net.IP, recorded []net.IP) 
 	for _, address := range recorded {
 		known[address.String()] = true
 	}
-	unknown := ""
+	unknown, shared, found := "", "", ""
+	listed := make(map[string]string, len(nodes))
 	for _, node := range nodes {
-		if node.address == ip.String() {
-			return node.name, nil
+		if other, ok := listed[node.address]; ok {
+			shared = fmt.Sprintf("nodes %s and %s are both listed at %s", other, node.name, node.address)
+			if node.address == ip.String() {
+				return "", fmt.Errorf("cannot tell which node is at %s: %s", ip, shared)
+			}
 		}
-		if !known[node.address] && unknown == "" {
+		listed[node.address] = node.name
+		if node.address == ip.String() {
+			found = node.name
+		} else if !known[node.address] && unknown == "" {
 			unknown = fmt.Sprintf("%s (%s)", node.name, node.address)
 		}
+	}
+	if found != "" {
+		return found, nil
 	}
 	switch {
 	case len(nodes) == 0:
 		return "", fmt.Errorf("node with IP %s not found: kubectl listed no nodes at all", ip)
 	case unknown != "":
 		return "", fmt.Errorf("node with IP %s not found, but node %s has an address that is not in the record and may be it", ip, unknown)
+	case shared != "":
+		return "", fmt.Errorf("node with IP %s not found, but %s, so one of them may be it", ip, shared)
 	}
 	return "", fmt.Errorf("node with IP %s is %w", ip, ErrNodeGone)
 }
@@ -158,6 +170,27 @@ func (c *Client) listNodes(ctx context.Context) ([]listedNode, error) {
 		}
 	}
 	return nodes, nil
+}
+
+// NodeSystemUUIDs maps each listed node to the system UUID its machine reports.
+func (c *Client) NodeSystemUUIDs(ctx context.Context) (map[string]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	args := []string{"get", "nodes", "--no-headers", "-o",
+		"custom-columns=NAME:.metadata.name,UUID:.status.nodeInfo.systemUUID"}
+	ac, cmd := c.auditedCommand(ctx, args...)
+	output, err := stdoutOutput(ac, cmd)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", c.cmdString(args...), err)
+	}
+	uuids := make(map[string]string)
+	for _, line := range strings.Split(string(output), "\n") {
+		if fields := strings.Fields(line); len(fields) == 2 {
+			// kubectl prints <none> for a field the node does not have.
+			uuids[fields[0]] = strings.TrimPrefix(fields[1], "<none>")
+		}
+	}
+	return uuids, nil
 }
 
 // DefaultDrainTimeout is how long a drain waits for pods to leave.

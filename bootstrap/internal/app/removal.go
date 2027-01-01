@@ -19,6 +19,7 @@ type removalTalos interface {
 	RemoveEtcdMember(ctx context.Context, endpoint net.IP, memberID uint64) error
 	ResetNode(ctx context.Context, ip net.IP, graceful bool) error
 	NodeVersion(ctx context.Context, ip net.IP) (string, error)
+	SystemUUID(ctx context.Context, ip net.IP) (string, error)
 }
 
 // removalAPI is the Talos API that node removals go through.

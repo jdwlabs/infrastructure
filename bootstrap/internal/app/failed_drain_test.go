@@ -66,11 +66,12 @@ func TestRunDown_AllowFailedDrainDestroysAnyway(t *testing.T) {
 // record of a live cluster holds cp-0, worker-0 and worker-1.
 func (c *liveCluster) kubernetesLists(t *testing.T, nodes ...[2]string) {
 	t.Helper()
-	var list strings.Builder
+	var list, uuids strings.Builder
 	for _, node := range nodes {
+		uuids.WriteString("\techo \"" + node[0] + " uuid-" + node[0] + "\"\n")
 		list.WriteString("\techo \"" + node[0] + " Ready <none> 1d v1.36.0 " + node[1] + " <none> Talos\"\n")
 	}
-	script := "#!/bin/sh\necho \"kubectl $*\" >> \"$(dirname \"$0\")/calls\"\ncase \"$*\" in\n*\"get nodes\"*)\n" +
+	script := "#!/bin/sh\necho \"kubectl $*\" >> \"$(dirname \"$0\")/calls\"\ncase \"$*\" in\n*systemUUID*)\n" + uuids.String() + "\t;;\n*\"get nodes\"*)\n" +
 		list.String() + "\t;;\nesac\n"
 	require.NoError(t, os.WriteFile(filepath.Join(c.bin, "kubectl"), []byte(script), 0755))
 }

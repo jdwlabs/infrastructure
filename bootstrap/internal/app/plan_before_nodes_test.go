@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -82,6 +83,9 @@ const fakeKubectl = `#!/bin/sh
 here=$(dirname "$0")
 echo "kubectl $*" >> "$here/calls"
 case "$*" in
+*systemUUID*)
+	for n in cp-0 cp-1 cp-2 cp-3 cp-4 worker-0 worker-1; do echo "$n uuid-$n"; done
+	;;
 *"get nodes"*)
 	echo "cp-0 Ready control-plane 1d v1.36.0 127.0.0.10 <none> Talos"
 	echo "cp-1 Ready control-plane 1d v1.36.0 127.0.0.11 <none> Talos"
@@ -105,6 +109,10 @@ type fakeTalos struct {
 	membersErr, memberErr, removeMemberErr error
 	members                                []talos.EtcdMember
 	dead                                   string
+	// machines overrides the system UUID at an address; "" answers nothing.
+	machines map[string]string
+	// uuidErr fails the system UUID of a machine that otherwise answers.
+	uuidErr error
 	// hung answers no question before the caller gives up.
 	hung string
 	// removalsBeforeErr is how many removals succeed before removeMemberErr.
@@ -136,17 +144,6 @@ func (f *fakeTalos) GetEtcdMembers(ctx context.Context, endpoint net.IP) ([]talo
 	return f.members, f.membersErr
 }
 
-func (f *fakeTalos) NodeVersion(ctx context.Context, ip net.IP) (string, error) {
-	if f.hung == ip.String() {
-		<-ctx.Done()
-		return "", ctx.Err()
-	}
-	if ip.String() == f.dead {
-		return "", errors.New("connection refused")
-	}
-	return "v1.14.4", nil
-}
-
 // etcdMembers is one member per address.
 func etcdMembers(ips ...string) []talos.EtcdMember {
 	members := make([]talos.EtcdMember, len(ips))
@@ -172,6 +169,50 @@ func (f *fakeTalos) RemoveEtcdMember(context.Context, net.IP, uint64) error {
 func (f *fakeTalos) ResetNode(_ context.Context, ip net.IP, _ bool) error {
 	f.record("talos reset " + ip.String())
 	return nil
+}
+
+// machineNames is the VM behind each address and VMID of the test cluster.
+var machineNames = map[string]string{
+	"127.0.0.10": "cp-0", "127.0.0.11": "cp-1", "127.0.0.12": "cp-2", "127.0.0.13": "cp-3", "127.0.0.14": "cp-4",
+	"127.0.0.20": "worker-0", "127.0.0.21": "worker-1",
+	"200": "cp-0", "201": "cp-1", "202": "cp-2", "203": "cp-3", "204": "cp-4", "300": "worker-0", "301": "worker-1",
+}
+
+func (f *fakeTalos) SystemUUID(_ context.Context, ip net.IP) (string, error) {
+	uuid, overridden := f.machines[ip.String()]
+	switch {
+	case f.uuidErr != nil:
+		return "", f.uuidErr
+	case overridden && uuid != "":
+		return uuid, nil
+	case overridden || ip.String() == f.dead:
+		return "", errors.New("connection refused")
+	}
+	return "uuid-" + machineNames[ip.String()], nil
+}
+
+func (f *fakeTalos) NodeVersion(ctx context.Context, ip net.IP) (string, error) {
+	if f.hung == ip.String() {
+		<-ctx.Done()
+		return "", ctx.Err()
+	}
+	if uuid, overridden := f.machines[ip.String()]; (overridden && uuid == "") || ip.String() == f.dead {
+		return "", errors.New("connection refused")
+	}
+	return "v1.14.4", nil
+}
+
+// fakeProxmox holds the VMs of the test cluster, but for those in gone.
+type fakeProxmox struct {
+	gone []int
+	err  error
+}
+
+func (f *fakeProxmox) VMUUID(_ context.Context, vmid int) (string, bool, error) {
+	if f.err != nil || slices.Contains(f.gone, vmid) {
+		return "", false, f.err
+	}
+	return "uuid-" + machineNames[strconv.Itoa(vmid)], true, nil
 }
 
 // liveCluster is a bootstrapped cluster of one control plane and two workers,
@@ -272,6 +313,7 @@ talos_worker_configuration = [
 				NoColor:         true,
 			},
 			removalTalos: talosAPI,
+			proxmox:      &fakeProxmox{},
 			Logger:       logger,
 			Session:      &logging.RunSession{Logger: logger, Console: console, ConsoleFile: io.Discard},
 		},
@@ -365,13 +407,13 @@ func (c *liveCluster) state(t *testing.T) string {
 }
 
 // requireUntouched fails if anything but read-only commands ran, or if the
-// record of which nodes are deployed changed. Both removals and drains ask
-// kubectl for the node name before anything else, so no other kubectl call
-// means neither started.
+// record of which nodes are deployed changed. Identifying a node only lists
+// them, so no other kubectl call means no drain or removal started.
 func (c *liveCluster) requireUntouched(t *testing.T, stateBefore string) {
 	t.Helper()
 	for _, call := range c.calls(t) {
-		if call == "kubectl --context test cluster-info" || call == "talos etcd-members" {
+		if call == "kubectl --context test cluster-info" || call == "talos etcd-members" ||
+			strings.HasPrefix(call, "kubectl --context test get nodes ") {
 			continue
 		}
 		if call == "" {
