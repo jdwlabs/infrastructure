@@ -217,13 +217,14 @@ on the destroy itself.
 
 On Ctrl-C, SIGTERM, the terminal closing or a planning timeout, `talops`
 interrupts Terraform and waits for it to exit, so Terraform can finish the
-operations in flight, write the state and release the lock. Leave it running: on
-Linux and macOS, pressing Ctrl-C again does nothing. Under `nohup`, closing the
-terminal leaves the run going. If the terminal closes, or Ctrl-C also stops a
-`tee` that `talops` is piped into, or the output goes to a pager that has
-stopped reading, the output is lost there but still written to
-`console.log` in the run's log directory, which is where to read how it ended
-(`SUMMARY.txt` next to it has the same as the run's error):
+operations in flight, write the state and release the lock. Leave it running:
+on Linux and macOS, pressing Ctrl-C again does nothing. Under `nohup`, closing
+the terminal leaves the run going. Ctrl-Z does not pause Terraform: it suspends
+only `talops`, and Terraform carries on applying or destroying. If the terminal
+closes, or Ctrl-C also stops a `tee` that `talops` is piped into, or the output
+goes to a pager that has stopped reading, the output is lost there but still
+written to `console.log` in the run's log directory, which is where to read how
+it ended (`SUMMARY.txt` next to it has the same as the run's error):
 
 - Terraform exited by itself after the interrupt. Its own output says what it
   finished, and `talops infra plan` shows what is left. If it could not upload
@@ -241,7 +242,9 @@ with Terraform. Nodes already drained and VMs already powered off stay that way.
 On Windows `talops` cannot send the interrupt itself. A Ctrl-C at the console
 reaches Terraform directly, and so does a second one, which makes Terraform
 abandon its work: press it once. A planning timeout only waits, then kills, and
-a kill there leaves Terraform's child processes running.
+a kill there leaves Terraform's child processes running. Closing the console
+window does not let Terraform finish: Windows ends the processes a few seconds
+later, which can leave the lock held and the state behind.
 
 `talops down` and `talops up` both plan before they touch a node. If Terraform
 refuses the plan, or you decline it, no node is drained or reset. `up` removes
