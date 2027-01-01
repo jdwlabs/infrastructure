@@ -26,12 +26,12 @@ type App struct {
 	Session *logging.RunSession
 	Version string
 
-	// removalTalos stands in for the Talos API when nodes are removed. Nil
 	// touched holds the nodes this run drained or reset while removing them.
 	touched []touchedNode
 	// keptVMs are nodes that left the tfvars but whose VMs the last infrastructure
 	// plan keeps, so the reconcile after it must not remove them.
 	keptVMs map[types.VMID]bool
+	// removalTalos stands in for the Talos API when nodes are removed. Nil
 	// means the cluster's own client.
 	removalTalos removalTalos
 	// proxmox stands in for the Proxmox hosts. Nil means those of the tfvars.
