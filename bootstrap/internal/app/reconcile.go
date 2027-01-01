@@ -641,12 +641,13 @@ func (app *App) executePlan(
 
 			cpIP := deployed.ControlPlanes[0].IP
 			if fetchErr := kubeconfigMgr.FetchAndMerge(ctx, cpIP, cfg.ClusterName, cfg.ControlPlaneEndpoint); fetchErr != nil {
-				// K8s API unreachable on the CP - this likely means the VMs were
-				// recreated (e.g. after `talops down`) and need a bootstrap.
-				// Reset state and convert the plan to a fresh bootstrap instead of aborting.
-				app.Logger.Warn("K8s API unreachable on control plane, resetting to bootstrap mode",
-					zap.String("ip", cpIP.String()),
-					zap.Error(fetchErr))
+				// This is what recreated VMs look like, but also a short outage, and
+				// clearing the record of a running cluster cannot be undone here.
+				if !app.confirmRebuild(ctx, cpIP) {
+					return fmt.Errorf("control plane %s is unreachable, the bootstrap record is unchanged; "+
+						"retry once it answers, or, if its VMs were recreated, run `talops reconcile` without "+
+						"--auto-approve and confirm the rebuild: %w", cpIP, fetchErr)
+				}
 
 				// Preserve audit trail before clearing state
 				now := time.Now()
@@ -1093,6 +1094,16 @@ func (app *App) executePlan(
 	}
 
 	return nil
+}
+
+// confirmRebuild asks whether to forget the recorded cluster and bootstrap a new
+// one. --auto-approve does not answer it.
+func (app *App) confirmRebuild(ctx context.Context, cpIP net.IP) bool {
+	if ctx.Err() != nil || app.Cfg.AutoApprove {
+		return false
+	}
+	return app.PromptConfirm(fmt.Sprintf("\nControl plane %s is unreachable. Clear the bootstrap record of cluster %q "+
+		"and bootstrap it anew? Only for recreated VMs. [y/N]: ", cpIP, app.Cfg.ClusterName))
 }
 
 // updateHAProxy regenerates and pushes the HAPRoxy config for the current
