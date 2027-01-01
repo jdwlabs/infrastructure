@@ -142,3 +142,23 @@ func TestRunUp_FailedNodeLookupStops(t *testing.T) {
 		})
 	}
 }
+
+func TestRemoval_AllowFailedDrainRemovesAnyway(t *testing.T) {
+	for name, remove := range removals {
+		t.Run(name, func(t *testing.T) {
+			c := newLiveCluster(t)
+			c.failDrains(t)
+			c.app.Cfg.AllowFailedDrain = true
+
+			err := remove(t, c)
+
+			// `up` goes on to a reconcile that needs a fuller configuration.
+			if name == "up" {
+				require.ErrorContains(t, err, "configuration incomplete")
+			} else {
+				require.NoError(t, err)
+			}
+			assert.NotEqual(t, -1, firstCall(c.calls(t), "talos reset 127.0.0.21"))
+		})
+	}
+}
