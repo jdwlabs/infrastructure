@@ -35,7 +35,7 @@ type upgradeNodeEntry struct {
 // so the orchestration logic can be unit-tested without a real cluster.
 type upgradeDeps interface {
 	NodeVersion(ctx context.Context, ip net.IP) (string, error)
-	NodeSchematic(ctx context.Context, ip net.IP) (string, error)
+	NodeExtensions(ctx context.Context, ip net.IP) (map[string]string, error)
 	Upgrade(ctx context.Context, ip net.IP, image string) error
 	WaitForEtcdMembers(ctx context.Context, ip net.IP, expected int, d time.Duration) error
 	GetNodeNameByIP(ctx context.Context, ip net.IP) (string, error)
@@ -55,8 +55,8 @@ func (r *realUpgradeDeps) NodeVersion(ctx context.Context, ip net.IP) (string, e
 	return r.talos.NodeVersion(ctx, ip)
 }
 
-func (r *realUpgradeDeps) NodeSchematic(ctx context.Context, ip net.IP) (string, error) {
-	return r.talos.NodeSchematic(ctx, ip)
+func (r *realUpgradeDeps) NodeExtensions(ctx context.Context, ip net.IP) (map[string]string, error) {
+	return r.talos.NodeExtensions(ctx, ip)
 }
 
 func (r *realUpgradeDeps) Upgrade(ctx context.Context, ip net.IP, image string) error {
@@ -235,22 +235,27 @@ func (app *App) upgradeOneNode(ctx context.Context, entry upgradeNodeEntry, targ
 		return fmt.Errorf("cannot tell what %s is running, so it was left untouched: %w", entry.IP, err)
 	}
 	if target.unprovable(current) {
-		return fmt.Errorf("%s runs %s but reports no schematic, so it was left untouched: "+
+		return fmt.Errorf("%s runs %s but reports no schematic or installer marker, so it was left untouched: "+
 			"check `talosctl get extensions` on it", entry.IP, current.version)
 	}
 	alreadyAtTarget := target.matches(current)
 	if alreadyAtTarget {
-		log.Info("node already at target release and schematic, running post-upgrade checks only",
+		log.Info("node already at target release and installer, running post-upgrade checks only",
 			zap.String("version", current.version),
-			zap.String("schematic", current.schematic))
+			zap.String("schematic", current.schematic),
+			zap.String("installer_marker", current.marker))
 	} else {
 		log.Info("upgrading node",
 			zap.String("current_version", current.version),
 			zap.String("current_schematic", current.schematic),
+			zap.String("current_installer_marker", current.marker),
 			zap.String("target_image", targetImage))
 	}
 
 	before := fmt.Sprintf("version %s, schematic %s", current.version, cmp.Or(current.schematic, "none"))
+	if current.marker != "" {
+		before += ", installer marker " + current.marker
+	}
 
 	if alreadyAtTarget {
 		advice = "this run did not upgrade the node, which was already at the target: " +
@@ -274,7 +279,7 @@ func (app *App) upgradeOneNode(ctx context.Context, entry upgradeNodeEntry, targ
 
 		if err := deps.Upgrade(ctx, entry.IP, targetImage); err != nil {
 			advice = "the upgrade request failed and may not have reached the node: check it, " +
-				"and use `talosctl rollback` only if its version or schematic changed from " + before
+				"and use `talosctl rollback` only if its version, schematic or installer marker changed from " + before
 			if entry.Role == types.RoleWorker {
 				_ = deps.UncordonNode(ctx, nodeName)
 			}
@@ -282,12 +287,12 @@ func (app *App) upgradeOneNode(ctx context.Context, entry upgradeNodeEntry, targ
 		}
 
 		advice = "the upgrade was requested but the node has not reported the target: check it, " +
-			"and use `talosctl rollback` only if its version or schematic changed from " + before
+			"and use `talosctl rollback` only if its version, schematic or installer marker changed from " + before
 		log.Info("upgrade triggered, waiting for node to reboot and become ready")
 
 		// The upgrade call returns before the node reboots, and until it does the
 		// API, the node's Ready condition and Longhorn all still look healthy. Only
-		// the node reporting the target release and schematic, which it did not
+		// the node reporting the target release and installer, which it did not
 		// before, proves it rebooted into the new image.
 		if err := waitForNodeTarget(ctx, deps, entry.IP, target, upgradeNodeTimeout); err != nil {
 			return err
@@ -324,7 +329,7 @@ func (app *App) upgradeOneNode(ctx context.Context, entry upgradeNodeEntry, targ
 }
 
 // waitForNodeTarget polls the node until it reports the target release and
-// schematic. Errors while polling are expected (the node is rebooting) and only
+// installer. Errors while polling are expected (the node is rebooting) and only
 // the deadline ends the wait.
 func waitForNodeTarget(ctx context.Context, deps upgradeDeps, ip net.IP, target upgradeTarget, timeout time.Duration) error {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
@@ -339,11 +344,11 @@ func waitForNodeTarget(ctx context.Context, deps upgradeDeps, ip net.IP, target 
 		select {
 		case <-ctx.Done():
 			if lastErr != nil {
-				return fmt.Errorf("node %s did not report the target release and schematic of %s within %s (last error: %w)",
+				return fmt.Errorf("node %s did not report the target release and installer of %s within %s (last error: %w)",
 					ip, target.image, timeout, lastErr)
 			}
-			return fmt.Errorf("node %s did not report the target release and schematic of %s within %s (last reported version %q, schematic %q)",
-				ip, target.image, timeout, last.version, last.schematic)
+			return fmt.Errorf("node %s did not report the target release and installer of %s within %s (last reported version %q, schematic %q, installer marker %q)",
+				ip, target.image, timeout, last.version, last.schematic, last.marker)
 		case <-ticker.C:
 		}
 
@@ -438,46 +443,72 @@ func parseNodeIPs(raw string) ([]net.IP, error) {
 var factoryInstallerRe = regexp.MustCompile(`^factory\.talos\.dev/nocloud-installer/` +
 	`([0-9a-f]{64}):(v\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?)(?:@sha256:[0-9a-f]{64})?$`)
 
+// forkInstallerRe matches our own installer, whose tag is the Talos release
+// plus a build revision. It captures the whole tag, the release and the revision.
+var forkInstallerRe = regexp.MustCompile(`^ghcr\.io/jdwlabs/talos-installer:` +
+	`((v\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?)-iscsi\.([1-9]\d*))(?:@sha256:[0-9a-f]{64})?$`)
+
+// unmarkedForkRevision was built before the installer carried a marker, so no
+// node can prove it booted it.
+const unmarkedForkRevision = "1"
+
 // upgradeTarget is an installer image together with what a node reports once
-// it has booted it.
+// it has booted it: the release, and either a schematic or an installer marker.
 type upgradeTarget struct {
 	image     string
 	release   string
 	schematic string
+	marker    string
 }
 
 // nodeInstall is what a node reports about the system it booted.
 type nodeInstall struct {
 	version   string
 	schematic string
+	marker    string
 }
 
 func parseUpgradeTarget(image string) (upgradeTarget, error) {
-	m := factoryInstallerRe.FindStringSubmatch(image)
-	if m == nil {
-		return upgradeTarget{}, fmt.Errorf("target image %q cannot be verified on a node, so nothing was changed: "+
-			"talops upgrades only to a tagged Image Factory nocloud installer "+
-			"(factory.talos.dev/nocloud-installer/<schematic>:<talos version>); "+
-			"other installers, including ghcr.io/jdwlabs/talos-installer, are not supported", image)
+	if m := factoryInstallerRe.FindStringSubmatch(image); m != nil {
+		return upgradeTarget{image: image, schematic: m[1], release: m[2]}, nil
 	}
-	return upgradeTarget{image: image, schematic: m[1], release: m[2]}, nil
+	if m := forkInstallerRe.FindStringSubmatch(image); m != nil {
+		if m[3] == unmarkedForkRevision {
+			return upgradeTarget{}, fmt.Errorf("target image %q cannot be verified on a node, so nothing was changed: "+
+				"-iscsi.%s carries no installer marker; use -iscsi.2 or later", image, m[3])
+		}
+		return upgradeTarget{image: image, marker: m[1], release: m[2]}, nil
+	}
+	return upgradeTarget{}, fmt.Errorf("target image %q cannot be verified on a node, so nothing was changed: "+
+		"talops upgrades only to a tagged Image Factory nocloud installer "+
+		"(factory.talos.dev/nocloud-installer/<schematic>:<talos version>) "+
+		"or to ghcr.io/jdwlabs/talos-installer:<talos version>-iscsi.<n>", image)
 }
 
-// matches needs both values: the release alone cannot tell two schematics apart.
+// matches needs the release and the installer identity: the release alone
+// cannot tell two installers apart. A forked target wants its exact tag, so any
+// other revision, older or newer, is not a match.
 func (t upgradeTarget) matches(n nodeInstall) bool {
-	return n.version == t.release && n.schematic == t.schematic
+	if n.version != t.release {
+		return false
+	}
+	if t.marker != "" {
+		return n.marker == t.marker
+	}
+	return n.schematic == t.schematic
 }
 
-// unprovable reports a node at the target release whose schematic reads empty.
-// Upgrading it could not be verified: if the extensions list was merely not
-// populated yet, the schematic would appear and satisfy the post-upgrade wait
-// before any reboot. At another release the version proves the reboot.
+// unprovable reports a node at the target release that shows no installer
+// identity. Upgrading it could not be verified: if the extensions list was
+// merely not populated yet, the identity would appear and satisfy the
+// post-upgrade wait before any reboot. At another release the version proves
+// the reboot.
 func (t upgradeTarget) unprovable(n nodeInstall) bool {
-	return n.version == t.release && n.schematic == ""
+	return n.version == t.release && n.schematic == "" && n.marker == ""
 }
 
 // readNodeInstall fails on an empty version, which leaves the node unknown. It
-// passes an empty schematic on, because whether that is safe to act on depends
+// passes a missing identity on, because whether that is safe to act on depends
 // on the version: see unprovable.
 func readNodeInstall(ctx context.Context, deps upgradeDeps, ip net.IP) (nodeInstall, error) {
 	version, err := deps.NodeVersion(ctx, ip)
@@ -487,11 +518,15 @@ func readNodeInstall(ctx context.Context, deps upgradeDeps, ip net.IP) (nodeInst
 	if version == "" {
 		return nodeInstall{}, errors.New("read Talos version: node reported an empty version")
 	}
-	schematic, err := deps.NodeSchematic(ctx, ip)
+	extensions, err := deps.NodeExtensions(ctx, ip)
 	if err != nil {
-		return nodeInstall{}, fmt.Errorf("read schematic: %w", err)
+		return nodeInstall{}, fmt.Errorf("read extensions: %w", err)
 	}
-	return nodeInstall{version: version, schematic: schematic}, nil
+	return nodeInstall{
+		version:   version,
+		schematic: extensions[talos.SchematicExtension],
+		marker:    extensions[talos.InstallerMarkerExtension],
+	}, nil
 }
 
 // printUpgradePlan logs or displays the per-node action list for plan/dry-run mode.
@@ -500,6 +535,7 @@ func (app *App) printUpgradePlan(plan []upgradeNodeEntry, target upgradeTarget, 
 		zap.String("target_image", target.image),
 		zap.String("target_version", target.release),
 		zap.String("target_schematic", target.schematic),
+		zap.String("target_installer_marker", target.marker),
 		zap.Int("total_nodes", len(plan)))
 
 	for _, entry := range plan {
@@ -510,8 +546,8 @@ func (app *App) printUpgradePlan(plan []upgradeNodeEntry, target upgradeTarget, 
 			action = "none (cannot read node; a run stops here)"
 			app.Logger.Warn("could not read node", zap.String("ip", entry.IP.String()), zap.Error(err))
 		case target.unprovable(current):
-			action = "none (no schematic at the target release; a run stops here)"
-			app.Logger.Warn("node reports no schematic, check `talosctl get extensions`", zap.String("ip", entry.IP.String()))
+			action = "none (no schematic or installer marker at the target release; a run stops here)"
+			app.Logger.Warn("node reports no schematic or installer marker, check `talosctl get extensions`", zap.String("ip", entry.IP.String()))
 		case target.matches(current):
 			action = "skip (already at target)"
 		}
@@ -521,6 +557,7 @@ func (app *App) printUpgradePlan(plan []upgradeNodeEntry, target upgradeTarget, 
 			zap.String("role", string(entry.Role)),
 			zap.String("current_version", current.version),
 			zap.String("current_schematic", current.schematic),
+			zap.String("current_installer_marker", current.marker),
 			zap.String("action", action))
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jdwlabs/infrastructure/bootstrap/internal/talos"
 	"github.com/jdwlabs/infrastructure/bootstrap/internal/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -185,7 +186,6 @@ func TestUpgradeTargetMatches(t *testing.T) {
 // be proven is refused before any node is contacted.
 func TestRunUpgrade_RefusesUnverifiableImages(t *testing.T) {
 	for _, image := range []string{
-		testForkRepository + ":v1.15.0-iscsi.1",
 		testForkRepository + ":v1.15.0",
 		"ghcr.io/siderolabs/installer:v1.13.4",
 		"registry.lan:5000/nocloud-installer/" + testSchematic + ":v1.13.4",
@@ -213,6 +213,139 @@ func TestRunUpgrade_RefusesUnverifiableImages(t *testing.T) {
 			assert.Empty(t, deps.versionPolls, "no node may be contacted")
 		})
 	}
+}
+
+func TestUpgradeTargetMatches_Fork(t *testing.T) {
+	const image = testForkRepository + ":v1.13.4-iscsi.2"
+	const tag = "v1.13.4-iscsi.2"
+	tests := []struct {
+		name  string
+		image string
+		node  nodeInstall
+		want  bool
+	}{
+		{"marker and release", image, nodeInstall{version: "v1.13.4", marker: tag}, true},
+		{"digest", image + "@sha256:" + strings.Repeat("a", 64), nodeInstall{version: "v1.13.4", marker: tag}, true},
+		{"two digit revision", testForkRepository + ":v1.13.4-iscsi.12",
+			nodeInstall{version: "v1.13.4", marker: "v1.13.4-iscsi.12"}, true},
+		{"prerelease", testForkRepository + ":v1.13.4-rc.1-iscsi.2",
+			nodeInstall{version: "v1.13.4-rc.1", marker: "v1.13.4-rc.1-iscsi.2"}, true},
+		{"stock image", image, nodeInstall{version: "v1.13.4", schematic: testSchematic}, false},
+		{"no marker", image, nodeInstall{version: "v1.13.4"}, false},
+		{"older revision", image, nodeInstall{version: "v1.13.4", marker: "v1.13.4-iscsi.1"}, false},
+		{"newer revision", image, nodeInstall{version: "v1.13.4", marker: "v1.13.4-iscsi.3"}, false},
+		{"revision with shared prefix", image, nodeInstall{version: "v1.13.4", marker: "v1.13.4-iscsi.20"}, false},
+		{"wrong Talos version", image, nodeInstall{version: "v1.13.3", marker: tag}, false},
+		{"marker of another Talos version", image, nodeInstall{version: "v1.13.4", marker: "v1.13.3-iscsi.2"}, false},
+		{"release node is not the prerelease", testForkRepository + ":v1.13.4-rc.1-iscsi.2",
+			nodeInstall{version: "v1.13.4", marker: "v1.13.4-rc.1-iscsi.2"}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			target, err := parseUpgradeTarget(tt.image)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, target.matches(tt.node))
+		})
+	}
+}
+
+func TestRunUpgrade_RefusesOtherForkTags(t *testing.T) {
+	for tag, want := range map[string]string{
+		"v1.15.0-iscsi.1":       "no installer marker",
+		"v1.15.0-iscsi":         "-iscsi.<n>",
+		"v1.15.0-iscsi.0":       "-iscsi.<n>",
+		"v1.15.0-iscsi.02":      "-iscsi.<n>",
+		"v1.15.0-iscsi.x":       "-iscsi.<n>",
+		"v1.15.0-iscsi.2-dirty": "-iscsi.<n>",
+		"v1.15.0-custom.2":      "-iscsi.<n>",
+		"1.15.0-iscsi.2":        "-iscsi.<n>",
+		"latest":                "-iscsi.<n>",
+	} {
+		t.Run(tag, func(t *testing.T) {
+			deps := &mockUpgradeDeps{}
+			err := autoApproveApp(t).runUpgradeWithState(context.Background(), singleWorkerState(), nil,
+				testForkRepository+":"+tag, deps)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), want)
+			assert.Zero(t, deps.upgradeCount)
+			assert.Empty(t, deps.versionPolls, "no node may be contacted")
+		})
+	}
+}
+
+func TestRunUpgrade_ForkTarget(t *testing.T) {
+	const image = testForkRepository + ":v1.13.4-iscsi.3"
+	tests := []struct {
+		name     string
+		version  string
+		schem    string
+		marker   string
+		upgrades int
+	}{
+		{"already on it", "v1.13.4", "", "v1.13.4-iscsi.3", 0},
+		{"stock image at the same release", "v1.13.4", testSchematic, "", 1},
+		{"older revision at the same release", "v1.13.4", "", "v1.13.4-iscsi.2", 1},
+		{"older release", "v1.12.3", testSchematic, "", 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			deps := &mockUpgradeDeps{
+				nodeVersions:   map[string]string{"192.168.1.41": tt.version},
+				nodeSchematics: map[string]string{"192.168.1.41": tt.schem},
+				nodeMarkers:    map[string]string{"192.168.1.41": tt.marker},
+				oldPolls:       3,
+			}
+			err := autoApproveApp(t).runUpgradeWithState(context.Background(), singleWorkerState(), nil, image, deps)
+			require.NoError(t, err)
+			assert.Equal(t, tt.upgrades, deps.upgradeCount)
+			if tt.upgrades > 0 {
+				assert.GreaterOrEqual(t, deps.versionPolls["192.168.1.41"], 5, "must wait for the marker")
+			}
+		})
+	}
+}
+
+// TestRunUpgrade_ForkImageWithoutMarkerAborts covers a node that boots the
+// target release but never shows the marker.
+func TestRunUpgrade_ForkImageWithoutMarkerAborts(t *testing.T) {
+	saved := upgradeNodeTimeout
+	upgradeNodeTimeout = 50 * time.Millisecond
+	defer func() { upgradeNodeTimeout = saved }()
+
+	deps := &mockUpgradeDeps{
+		nodeVersions: map[string]string{"192.168.1.21": "v1.12.3", "192.168.1.22": "v1.12.3"},
+		noMarker:     true,
+	}
+	err := autoApproveApp(t).runUpgradeWithState(context.Background(), twoCPState(), nil,
+		testForkRepository+":v1.13.4-iscsi.2", deps)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "did not report the target release")
+	assert.Equal(t, 1, deps.upgradeCount, "second control plane must not be upgraded")
+}
+
+func TestRunUpgrade_ForkTargetStopsOnUnidentifiedNode(t *testing.T) {
+	deps := &mockUpgradeDeps{
+		nodeVersions:   map[string]string{"192.168.1.41": "v1.13.4"},
+		nodeSchematics: map[string]string{"192.168.1.41": ""},
+	}
+	err := autoApproveApp(t).runUpgradeWithState(context.Background(), singleWorkerState(), nil,
+		testForkRepository+":v1.13.4-iscsi.2", deps)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "talosctl get extensions")
+	assert.Zero(t, deps.upgradeCount)
+	assert.Zero(t, deps.cordonCount)
+}
+
+func TestRunUpgrade_MovesForkNodeToFactoryImage(t *testing.T) {
+	deps := &mockUpgradeDeps{
+		nodeVersions:   map[string]string{"192.168.1.41": "v1.13.4"},
+		nodeSchematics: map[string]string{"192.168.1.41": ""},
+		nodeMarkers:    map[string]string{"192.168.1.41": "v1.13.4-iscsi.2"},
+		oldPolls:       3,
+	}
+	err := autoApproveApp(t).runUpgradeWithState(context.Background(), singleWorkerState(), nil, testTargetImage, deps)
+	require.NoError(t, err)
+	assert.Equal(t, 1, deps.upgradeCount)
 }
 
 func TestRunUpgrade_UpgradesOtherSchematicAtSameVersion(t *testing.T) {
@@ -349,7 +482,7 @@ func TestPrintUpgradePlan_UsesSchematic(t *testing.T) {
 	for _, entry := range logs.FilterMessage("node").All() {
 		actions = append(actions, entry.ContextMap()["action"])
 	}
-	assert.Equal(t, []any{"skip (already at target)", "upgrade", "none (no schematic at the target release; a run stops here)"}, actions)
+	assert.Equal(t, []any{"skip (already at target)", "upgrade", "none (no schematic or installer marker at the target release; a run stops here)"}, actions)
 	assert.Zero(t, deps.upgradeCount)
 }
 
@@ -678,10 +811,10 @@ func TestRunUpgrade_RollbackAdvice(t *testing.T) {
 		{"upgrade request fails", "v1.12.3",
 			func(m *mockUpgradeDeps) { m.upgradeError = map[string]bool{"192.168.1.41": true} },
 			"may not have reached the node: check it, and use `talosctl rollback` only if " +
-				"its version or schematic changed from version v1.12.3, schematic " + testSchematic},
+				"its version, schematic or installer marker changed from version v1.12.3, schematic " + testSchematic},
 		{"node never reports the target", "v1.12.3", func(m *mockUpgradeDeps) { m.stuck = true },
 			"has not reported the target: check it, and use `talosctl rollback` only if " +
-				"its version or schematic changed from version v1.12.3, schematic " + testSchematic},
+				"its version, schematic or installer marker changed from version v1.12.3, schematic " + testSchematic},
 		{"node without a schematic never reports the target", "v1.12.3",
 			func(m *mockUpgradeDeps) {
 				m.stuck = true
@@ -731,6 +864,10 @@ type mockUpgradeDeps struct {
 	versionErr          error
 	schematicErr        error
 
+	nodeMarkers map[string]string
+	noMarker    bool
+	images      map[string]string
+
 	nodeNameErr error
 	etcdErr     error
 	readyErr    error
@@ -767,36 +904,55 @@ func (m *mockUpgradeDeps) rebooted(key string) bool {
 	return ok && !m.stuck && m.versionPolls[key]-start > m.oldPolls
 }
 
-func (m *mockUpgradeDeps) NodeSchematic(_ context.Context, ip net.IP) (string, error) {
+func (m *mockUpgradeDeps) NodeExtensions(_ context.Context, ip net.IP) (map[string]string, error) {
 	if m.schematicErr != nil {
-		return "", m.schematicErr
+		return nil, m.schematicErr
 	}
 	m.schematicReads++
 	if m.schematicReads <= m.emptySchematicReads {
-		return "", nil
+		return nil, nil
 	}
 	key := ip.String()
 	if start, ok := m.upgraded[key]; ok && m.versionPolls[key]-start <= m.blankSchematicPolls {
-		return "", nil
+		return nil, nil
 	}
-	if current, ok := m.nodeSchematics[ip.String()]; ok && !m.rebooted(ip.String()) {
-		return current, nil
+	schematic, marker := testSchematic, m.nodeMarkers[key]
+	if current, ok := m.nodeSchematics[key]; ok {
+		schematic = current
 	}
-	return testSchematic, nil
+	if m.rebooted(key) {
+		schematic, marker = testSchematic, ""
+		if tag, fork := strings.CutPrefix(m.images[key], testForkRepository+":"); fork {
+			schematic, marker = "", tag
+			if m.noMarker {
+				marker = ""
+			}
+		}
+	}
+	extensions := map[string]string{"iscsi-tools": "v0.2.0"}
+	if schematic != "" {
+		extensions[talos.SchematicExtension] = schematic
+	}
+	if marker != "" {
+		extensions[talos.InstallerMarkerExtension] = marker
+	}
+	return extensions, nil
 }
 
-func (m *mockUpgradeDeps) Upgrade(_ context.Context, ip net.IP, _ string) error {
+func (m *mockUpgradeDeps) Upgrade(_ context.Context, ip net.IP, image string) error {
 	m.upgradeCount++
 	if m.upgradeError != nil && m.upgradeError[ip.String()] {
 		return errUpgradeFailed
 	}
 	if m.upgraded == nil {
 		m.upgraded = map[string]int{}
+		m.images = map[string]string{}
 	}
 	if m.versionPolls == nil {
 		m.versionPolls = map[string]int{}
 	}
 	m.upgraded[ip.String()] = m.versionPolls[ip.String()]
+	m.images[ip.String()] = image
 	return nil
 }
 

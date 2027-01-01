@@ -12,16 +12,18 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestSchematicFromState(t *testing.T) {
+func TestExtensionsFromState(t *testing.T) {
 	type extension struct{ name, version string }
 	tests := []struct {
 		name       string
 		extensions []extension
-		want       string
+		want       map[string]string
 	}{
-		{"factory image", []extension{{"iscsi-tools", "v0.2.0"}, {"schematic", "abc123"}}, "abc123"},
-		{"no schematic extension", []extension{{"iscsi-tools", "v0.2.0"}}, ""},
-		{"no extensions", nil, ""},
+		{"factory image", []extension{{"iscsi-tools", "v0.2.0"}, {"schematic", "abc123"}},
+			map[string]string{"iscsi-tools": "v0.2.0", SchematicExtension: "abc123"}},
+		{"forked image", []extension{{"jdwlabs-installer", "v1.15.0-iscsi.2"}},
+			map[string]string{InstallerMarkerExtension: "v1.15.0-iscsi.2"}},
+		{"no extensions", nil, map[string]string{}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -35,7 +37,7 @@ func TestSchematicFromState(t *testing.T) {
 				require.NoError(t, st.Create(ctx, res))
 			}
 
-			got, err := schematicFromState(ctx, st)
+			got, err := extensionsFromState(ctx, st)
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, got)
 		})
