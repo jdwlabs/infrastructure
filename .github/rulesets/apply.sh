@@ -17,7 +17,11 @@
 # ruleset already has its name: then an earlier run made it, and the file only
 # lacks the new id. Two files with the same id are refused. So are two files that
 # end with one name where either creates or renames. Names are compared without
-# regard to case, so that a near twin is refused too.
+# regard to case, so that a near twin is refused too. So is a rename onto a live
+# ruleset that no file manages, and a new file that takes the name another file
+# is renaming away from: do that in two runs.
+#
+# An id must be a positive whole number, and every file needs a "target".
 #
 # Every file is checked and every id is read before the first write, and any
 # problem stops the run with nothing changed. An id that GitHub answers with
@@ -25,10 +29,12 @@
 # login cannot see it. Find out which. Only if it really is gone, re-run with
 # --recreate-missing, then re-export so the file carries the new id. No other
 # failed read (timeout, refusal, server error, unusable answer) is ever taken
-# to mean the ruleset is missing.
+# to mean the ruleset is missing. The list of live rulesets, read before one is
+# created or renamed, must hold every ruleset that was read by id.
 #
-# A write that fails stops the run, and so does Ctrl-C. The files written before
-# it stay applied. The message lists them.
+# A write that fails stops the run, and so do Ctrl-C and a closed output (a pipe
+# into head, say). The files written before it stay applied. The message lists
+# them.
 #
 # --- Renaming or removing a required-check context (read this first) ---
 #
@@ -81,20 +87,23 @@ done
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-names=() files=() payloads=() methods=() endpoints=() notes=() kinds=()
+names=() files=() payloads=() methods=() endpoints=() notes=() kinds=() ids=()
 problems=()
 declare -A file_of_id=()
 for file in "$DIR"/*.json; do
   # An empty or truncated file would otherwise read as "has no id" and be created.
   jq -es 'length == 1 and (.[0] | type == "object"
       and (.name | type == "string" and . != "")
-      and (.id == null or (.id | type == "number")))' "$file" >/dev/null 2>&1 \
-    || die "${file##*/}: not a ruleset export (one JSON object with a name and, if present, a numeric id). Nothing was changed."
+      and (.target | type == "string" and . != "")
+      and (.id == null or (.id | type == "number" and . > 0 and . == floor
+                           and . <= 9007199254740991)))' "$file" >/dev/null 2>&1 \
+    || die "${file##*/}: not a ruleset export (one JSON object with a name, a target and, if present, a positive whole number as id). Nothing was changed."
 
   # A jq that ends lines with CRLF would leave the CR on the value, and no name
   # or id would then match what GitHub holds.
   name=$(jq -r '.name' "$file"); name=${name%$'\r'}
-  id=$(jq -r '.id // empty' "$file"); id=${id%$'\r'}
+  # floor: 1 and 1.0 are one ruleset.
+  id=$(jq -r '.id // empty | floor' "$file"); id=${id%$'\r'}
   # Strip read-only fields the API rejects or ignores on write.
   payload=$(jq 'del(.id, .node_id, .source, .source_type, .created_at, .updated_at, .current_user_can_bypass, ._links)' "$file")
 
@@ -127,7 +136,7 @@ for file in "$DIR"/*.json; do
   fi
 
   names+=("$name"); files+=("${file##*/}"); payloads+=("$payload")
-  methods+=("$method"); endpoints+=("$endpoint"); notes+=("$note"); kinds+=("$kind")
+  methods+=("$method"); endpoints+=("$endpoint"); notes+=("$note"); kinds+=("$kind"); ids+=("$id")
 done
 
 # The live list cannot show this: the names in question do not exist yet.
@@ -143,17 +152,56 @@ for i in "${!files[@]}"; do
   fi
 done
 
-# Only files known to create: after a failed read nothing is known about a name.
-if [[ " ${kinds[*]} " == *" create "* ]]; then
-  if live_names=$(gh api --paginate "repos/$REPO/rulesets?includes_parents=false&per_page=100" --jq '.[].name' 2>"$work/err"); then
-    live_names=${live_names//$'\r\n'/$'\n'}; live_names=${live_names%$'\r'}
-    for i in "${!files[@]}"; do
-      if [ "${kinds[$i]}" = create ] && grep -qixF -- "${names[$i]}" <<<"$live_names"; then
-        problems+=("${files[$i]}: a live ruleset named \"${names[$i]}\" exists already. Export it, so that the file carries its id")
-      fi
-    done
+# The rulesets that were read by id: the file that manages each, and for a
+# rename the name it is leaving.
+declare -A managed=() leaving=()
+for i in "${!files[@]}"; do
+  [ "${methods[$i]}" = PUT ] || continue
+  managed[${ids[$i]}]=$i
+  [ "${kinds[$i]}" != rename ] || leaving[${ids[$i]}]=yes
+done
+
+# Only when a file is known to create or rename: after a failed read nothing is
+# known about its name.
+if [[ " ${kinds[*]} " == *" create "* || " ${kinds[*]} " == *" rename "* ]]; then
+  if ! gh api --paginate "repos/$REPO/rulesets?includes_parents=false&per_page=100" >"$work/list" 2>"$work/err"; then
+    problems+=("could not list the live rulesets, which is needed before one is created or renamed: $(cat "$work/err")")
+  elif ! jq -es 'length > 0 and all(.[]; type == "array"
+      and all(.[]; (.id | type) == "number" and (.name | type) == "string"))' "$work/list" >/dev/null 2>&1; then
+    problems+=("could not list the live rulesets: the answer is empty or is not a list of rulesets")
   else
-    problems+=("could not list the live rulesets, which is needed before one is created: $(cat "$work/err")")
+    live_ids=() live_names=()
+    while IFS=$'\t' read -r live_id live_name; do
+      live_ids+=("$live_id"); live_names+=("${live_name%$'\r'}")
+    done < <(jq -rs 'add[] | "\(.id | floor)\t\(.name)"' "$work/list")
+
+    # A list that lacks a ruleset just read is short, and so says nothing about
+    # which names are free.
+    listed=" ${live_ids[*]} "
+    for id in "${!managed[@]}"; do
+      [[ $listed == *" $id "* ]] \
+        || problems+=("${files[${managed[$id]}]}: ruleset $id was read, but the list of live rulesets does not have it, so the list is incomplete")
+    done
+
+    for i in "${!files[@]}"; do
+      kind=${kinds[$i]}
+      [ "$kind" = create ] || [ "$kind" = rename ] || continue
+      for j in "${!live_ids[@]}"; do
+        live_id=${live_ids[$j]}
+        [ "${live_names[$j],,}" = "${names[$i],,}" ] || continue
+        other=${managed[$live_id]:-}
+        if [ -z "$other" ]; then
+          if [ "$kind" = create ]; then
+            problems+=("${files[$i]}: a live ruleset named \"${names[$i]}\" exists already. Export it, so that the file carries its id")
+          else
+            problems+=("${files[$i]}: renaming to \"${names[$i]}\" would leave two rulesets of that name: ruleset $live_id has it and no file manages it")
+          fi
+        # A name that only changes case is the same name: reported above.
+        elif [ "$kind" = create ] && [ -n "${leaving[$live_id]:-}" ] && [ "${names[$other],,}" != "${names[$i],,}" ]; then
+          problems+=("${files[$i]}: \"${names[$i]}\" is still the name of the ruleset that ${files[$other]} renames to \"${names[$other]}\". Do it in two runs: first with ${files[$i]} moved out of this directory, then with it back")
+        fi
+      done
+    done
   fi
 fi
 
@@ -164,11 +212,17 @@ fi
 
 applied=()
 writing=""
+# Left to kill the script, a closed output would end it after a write without a
+# word about what was applied.
+trap '' PIPE
+say() {
+  echo "$1" 2>/dev/null || die "the output was closed, so the run stopped. Applied: ${applied[*]:-none}"
+}
 trap 'die "interrupted${writing:+ during $writing; check that one on GitHub}. Applied before it: ${applied[*]:-none}"' INT TERM HUP
 for i in "${!files[@]}"; do
   summary="${methods[$i]} ${endpoints[$i]}  (${names[$i]} from ${files[$i]}${notes[$i]})"
   if [ "$DRY_RUN" = yes ]; then
-    echo "would $summary"
+    say "would $summary"
     continue
   fi
   writing=$summary
@@ -176,10 +230,10 @@ for i in "${!files[@]}"; do
     # A timed-out write may still have reached GitHub, so this one is unknown.
     die "write failed: $summary. Check it on GitHub before re-running. Applied before it: ${applied[*]:-none}"
   fi
-  echo "$summary"
   applied+=("${files[$i]}")
   writing=""
-  [ "${methods[$i]}" = PUT ] || echo "  ${files[$i]} has no id or an old one: export this ruleset now, before the next run"
+  say "$summary"
+  [ "${methods[$i]}" = PUT ] || say "  ${files[$i]} has no id or an old one: export this ruleset now, before the next run"
 done
 
-echo "done: ${#files[@]} ruleset file(s) processed for $REPO"
+say "done: ${#files[@]} ruleset file(s) processed for $REPO"

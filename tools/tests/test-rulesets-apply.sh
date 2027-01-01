@@ -14,16 +14,26 @@ cp "$APPLY" "$TMP/rulesets/apply.sh"
 cat >"$TMP/bin/gh" <<'STUB'
 #!/usr/bin/env bash
 # READ and WRITE choose how the ruleset with id 2 behaves, LIST how the list of
-# all rulesets does (its value is a name to list, or "fail"). All others succeed.
+# all rulesets does: "fail", "garbage", or the name of one more ruleset. The list
+# holds ids 1 to 3, less those in OMIT and any that reading says is not there.
 if [ "$2" = "--paginate" ]; then
   echo "GET list" >>"$CALLS"
   [ "${LIST:-}" != fail ] || { echo 'gh: Server Error (HTTP 502)' >&2; exit 1; }
-  printf 'First\n%s\n' "${LIST:-}"
+  [ "${LIST:-}" != garbage ] || { echo '<html>unavailable</html>'; exit 0; }
+  omit=" ${OMIT:-} "
+  [ "${READ:-}" != notfound ] || omit+="2 "
+  names=(- First Second Third)
+  for id in 1 2 3; do
+    [[ $omit == *" $id "* ]] || printf '[{"id":%s,"target":"branch","name":"%s"}]\n' "$id" "${names[$id]}"
+  done
+  [ -z "${LIST:-}" ] || printf '[{"id":50,"target":"branch","name":"%s"}]\n' "$LIST"
+  echo '[]'
   exit 0
 fi
 if [ "$2" = "-X" ]; then
   method=$3 endpoint=$4 mode=${WRITE:-ok}
   cat >/dev/null
+  sleep "${WRITE_DELAY:-0}"
 else
   method=GET endpoint=$2 mode=${READ:-ok}
 fi
@@ -33,7 +43,7 @@ id=${endpoint##*/}
 fail() { echo "gh: $1" >&2; exit 1; }
 declare -A live=([1]=First [2]=Second [3]=Third)
 case "$mode" in
-  ok) printf '{"id":%s,"name":"%s"}\n' "${id/rulesets/9}" "${live[$id]:-}" ;;
+  ok) printf '{"id":%s,"target":"branch","name":"%s"}\n' "${id/rulesets/9}" "${live[$id]:-}" ;;
   hang) kill -TERM "$PPID"; sleep 1; exit 1 ;;
   timeout) fail 'Get "https://api.github.com/": net/http: TLS handshake timeout' ;;
   forbidden) echo '{"message":"Forbidden"}'; fail 'Forbidden (HTTP 403)' ;;
@@ -52,9 +62,9 @@ no() { FAIL=$((FAIL + 1)); printf 'FAIL %s\n     %s\n' "$1" "$2"; }
 
 fixtures() {
   rm -f "$TMP"/rulesets/*.json
-  echo '{"id":1,"name":"First"}' >"$TMP/rulesets/a.json"
-  echo '{"id":2,"name":"Second"}' >"$TMP/rulesets/b.json"
-  echo '{"id":3,"name":"Third"}' >"$TMP/rulesets/c.json"
+  echo '{"id":1,"target":"branch","name":"First"}' >"$TMP/rulesets/a.json"
+  echo '{"id":2,"target":"branch","name":"Second"}' >"$TMP/rulesets/b.json"
+  echo '{"id":3,"target":"branch","name":"Third"}' >"$TMP/rulesets/c.json"
 }
 
 # run [VAR=value ...] -- [apply.sh argument ...]
@@ -103,17 +113,17 @@ run -- --dryrun; check "mistyped option: nothing written" nonzero "" "unknown ar
 
 run WRITE=server -- ; check "failed write: stops and lists what was applied" nonzero "PUT $R/1;PUT $R/2;" "Applied before it: a.json"
 
-echo '{"name":"Third"}' >"$TMP/rulesets/c.json"
-run -- ; check "file without an id is created" zero "PUT $R/1;PUT $R/2;POST $R;" "done: 3"
+echo '{"target":"branch","name":"Third"}' >"$TMP/rulesets/c.json"
+run OMIT=3 -- ; check "file without an id is created" zero "PUT $R/1;PUT $R/2;POST $R;" "done: 3"
 
-for bad in '' '{"id":3,' '{"id":3}' '{"id":"x","name":"Third"}'; do
+for bad in '' '{"id":3,' '{"id":3,"target":"branch"}' '{"id":"x","target":"branch","name":"Third"}'; do
   fixtures
   printf '%s' "$bad" >"$TMP/rulesets/c.json"
   run -- ; check "broken file '${bad}': nothing written" nonzero "" "c.json"
 done
 
 fixtures
-echo '{"id":1,"name":"Copy"}' >"$TMP/rulesets/c.json"
+echo '{"id":1,"target":"branch","name":"Copy"}' >"$TMP/rulesets/c.json"
 run -- ; check "two files with one id: nothing written" nonzero "" "both have the id 1"
 
 fixtures
@@ -123,16 +133,16 @@ run READ=notfound LIST=fail -- --recreate-missing
 check "list of live rulesets unreadable: nothing created" nonzero "" "could not list"
 run READ=notfound -- --recreate-missing
 check "after a creation: says to export it" zero "PUT $R/1;POST $R;PUT $R/3;" "export this ruleset now"
-echo '{"name":"Third"}' >"$TMP/rulesets/c.json"
-run LIST=Third -- ; check "file without an id, second run: nothing written" nonzero "" "exists already"
+echo '{"target":"branch","name":"Third"}' >"$TMP/rulesets/c.json"
+run -- ; check "file without an id, second run: nothing written" nonzero "" "exists already"
 
 fixtures
-echo '{"name":"Twin"}' >"$TMP/rulesets/b.json"
-echo '{"name":"Twin"}' >"$TMP/rulesets/c.json"
+echo '{"target":"branch","name":"Twin"}' >"$TMP/rulesets/b.json"
+echo '{"target":"branch","name":"Twin"}' >"$TMP/rulesets/c.json"
 run -- ; check "two files without an id, one name: nothing written" nonzero "" "would end with two rulesets"
 run -- --dry-run; check "two files without an id, one name: dry run fails too" nonzero "" "would end with two rulesets"
-echo '{"name":"Second"}' >"$TMP/rulesets/c.json"
-echo '{"id":2,"name":"Second"}' >"$TMP/rulesets/b.json"
+echo '{"target":"branch","name":"Second"}' >"$TMP/rulesets/c.json"
+echo '{"id":2,"target":"branch","name":"Second"}' >"$TMP/rulesets/b.json"
 run READ=notfound -- --recreate-missing
 check "recreated file and file without an id, one name: nothing written" nonzero "" "would end with two rulesets"
 
@@ -146,25 +156,25 @@ run READ=timeout LIST=Second -- ; check "failed read of a listed name: nothing w
 lacks "failed read: no claim that the name exists" "exists already"
 
 fixtures
-echo '{"id":2,"name":"third"}' >"$TMP/rulesets/b.json"
+echo '{"id":2,"target":"branch","name":"third"}' >"$TMP/rulesets/b.json"
 run -- ; check "rename to a name another file keeps: nothing written" nonzero "" "would end with two rulesets"
-echo '{"name":"Fourth"}' >"$TMP/rulesets/c.json"
-echo '{"id":2,"name":"FOURTH"}' >"$TMP/rulesets/b.json"
+echo '{"target":"branch","name":"Fourth"}' >"$TMP/rulesets/c.json"
+echo '{"id":2,"target":"branch","name":"FOURTH"}' >"$TMP/rulesets/b.json"
 run -- ; check "rename to a name another file creates: nothing written" nonzero "" "would end with two rulesets"
-echo '{"id":2,"name":"Same"}' >"$TMP/rulesets/b.json"
-echo '{"id":3,"name":"same"}' >"$TMP/rulesets/c.json"
+echo '{"id":2,"target":"branch","name":"Same"}' >"$TMP/rulesets/b.json"
+echo '{"id":3,"target":"branch","name":"same"}' >"$TMP/rulesets/c.json"
 run -- --dry-run; check "two renames to one name: dry run fails" nonzero "" "would end with two rulesets"
-echo '{"id":2,"name":"Third"}' >"$TMP/rulesets/b.json"
-echo '{"id":3,"name":"Second"}' >"$TMP/rulesets/c.json"
+echo '{"id":2,"target":"branch","name":"Third"}' >"$TMP/rulesets/b.json"
+echo '{"id":3,"target":"branch","name":"Second"}' >"$TMP/rulesets/c.json"
 run -- ; check "two files that swap names are applied" zero "$ALL_PUTS" "done: 3"
 
 fixtures
-echo '{"name":"Twin"}' >"$TMP/rulesets/b.json"
-echo '{"name":"TWIN"}' >"$TMP/rulesets/c.json"
+echo '{"target":"branch","name":"Twin"}' >"$TMP/rulesets/b.json"
+echo '{"target":"branch","name":"TWIN"}' >"$TMP/rulesets/c.json"
 run -- ; check "names to create differ only in case: nothing written" nonzero "" "would end with two rulesets"
 fixtures
-echo '{"name":"Third"}' >"$TMP/rulesets/c.json"
-run LIST=THIRD -- ; check "live name differs only in case: nothing created" nonzero "" "exists already"
+echo '{"target":"branch","name":"Third"}' >"$TMP/rulesets/c.json"
+run OMIT=3 LIST=THIRD -- ; check "live name differs only in case: nothing created" nonzero "" "exists already"
 
 # A jq that ends every line with CRLF, as some Windows builds do.
 mkdir "$TMP/crlf"
@@ -175,15 +185,63 @@ crlf_path="$TMP/crlf:$TMP/bin:$PATH"
 fixtures
 run PATH="$crlf_path" -- ; check "CRLF from jq: updates by id" zero "$ALL_PUTS" "done: 3"
 lacks "CRLF from jq: no false rename" "RENAMES"
-echo '{"name":"Third"}' >"$TMP/rulesets/c.json"
-run PATH="$crlf_path" LIST=Third -- ; check "CRLF from jq: a live name is still found" nonzero "" "exists already"
+echo '{"target":"branch","name":"Third"}' >"$TMP/rulesets/c.json"
+run PATH="$crlf_path" -- ; check "CRLF from jq: a live name is still found" nonzero "" "exists already"
 
 fixtures
-echo '{"id":2,"name":"Other"}' >"$TMP/rulesets/b.json"
+echo '{"id":2,"target":"branch","name":"Other"}' >"$TMP/rulesets/b.json"
 run -- --dry-run; check "another live name is shown" zero "" 'RENAMES the live ruleset "Second"'
 
 fixtures
 run WRITE=hang -- ; check "interrupted: says what was applied" nonzero "PUT $R/1;PUT $R/2;" "Applied before it: a.json"
+
+# Each id read must be in the list before anything is decided from it.
+fixtures
+echo '{"target":"branch","name":"Fourth"}' >"$TMP/rulesets/c.json"
+run OMIT=1 -- ; check "list without a ruleset just read: nothing written" nonzero "" "list is incomplete"
+run OMIT=1 -- --dry-run; check "incomplete list: dry run fails too" nonzero "" "list is incomplete"
+fixtures
+echo '{"id":2,"target":"branch","name":"Other"}' >"$TMP/rulesets/b.json"
+run OMIT=3 -- ; check "incomplete list before a rename: nothing written" nonzero "" "list is incomplete"
+run LIST=garbage -- ; check "unreadable list before a rename: nothing written" nonzero "" "not a list of rulesets"
+run LIST=fail -- ; check "failed list before a rename: nothing written" nonzero "" "could not list"
+
+fixtures
+echo '{"name":"Third","id":3}' >"$TMP/rulesets/c.json"
+run -- ; check "file without a target: nothing written" nonzero "" "a target"
+
+fixtures
+echo '{"id":1.0,"target":"branch","name":"Copy"}' >"$TMP/rulesets/c.json"
+run -- ; check "ids 1 and 1.0 are one: nothing written" nonzero "" "both have the id 1"
+fixtures
+echo '{"id":3.0,"target":"branch","name":"Third"}' >"$TMP/rulesets/c.json"
+run -- ; check "id 3.0 updates ruleset 3" zero "$ALL_PUTS" "done: 3"
+for bad in 1.5 0 -3 1e300; do
+  fixtures
+  echo "{\"id\":$bad,\"target\":\"branch\",\"name\":\"Third\"}" >"$TMP/rulesets/c.json"
+  run -- ; check "id $bad: nothing written" nonzero "" "positive whole number"
+done
+
+fixtures
+echo '{"id":2,"target":"branch","name":"Other"}' >"$TMP/rulesets/b.json"
+echo '{"target":"branch","name":"Second"}' >"$TMP/rulesets/d.json"
+run -- ; check "new file takes a renamed ruleset's old name: says two runs" nonzero "" "Do it in two runs"
+lacks "old name: no advice to export" "Export it"
+rm "$TMP/rulesets/d.json"
+run -- ; check "first of the two runs: the rename" zero "$ALL_PUTS" "done: 3"
+
+fixtures
+echo '{"id":2,"target":"branch","name":"Unmanaged"}' >"$TMP/rulesets/b.json"
+run LIST=unmanaged -- ; check "rename onto a ruleset no file manages: nothing written" nonzero "" "no file manages it"
+run LIST=unmanaged -- --dry-run; check "rename onto an unmanaged name: dry run fails too" nonzero "" "no file manages it"
+
+fixtures
+run WRITE_DELAY=0.5 -- ; : >"$TMP/calls"
+env PATH="$TMP/bin:$PATH" CALLS="$TMP/calls" WRITE_DELAY=0.5 bash "$TMP/rulesets/apply.sh" 2>"$TMP/stderr" | head -1 >/dev/null
+RC=${PIPESTATUS[0]}
+OUT=$(cat "$TMP/stderr")
+WRITES=$(grep -v '^GET ' "$TMP/calls" | tr '\n' ';')
+check "output closed by head: stops and lists both writes" nonzero "PUT $R/1;PUT $R/2;" "Applied: a.json b.json"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
