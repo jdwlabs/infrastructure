@@ -197,11 +197,10 @@ func (app *App) vetRemovals(
 		if err := kubeconfigMgr.Verify(ctx, cfg.ClusterName); err != nil {
 			app.Logger.Warn("kubeconfig invalid, refreshing before removal",
 				zap.Error(err))
-			cpIP := removal.endpoint
-			if cpIP == nil {
-				cpIP = deployed.ControlPlanes[0].IP
+			fetch := func(ctx context.Context, ip net.IP) error {
+				return kubeconfigMgr.FetchAndMerge(ctx, ip, cfg.ClusterName, cfg.ControlPlaneEndpoint)
 			}
-			if fetchErr := kubeconfigMgr.FetchAndMerge(ctx, cpIP, cfg.ClusterName, cfg.ControlPlaneEndpoint); fetchErr != nil {
+			if fetchErr := app.renewLogin(ctx, nodes, deployed.ControlPlanes, fetch); fetchErr != nil {
 				return nil, fmt.Errorf("kubeconfig refresh for pre-infra removal: %w", fetchErr)
 			}
 		}

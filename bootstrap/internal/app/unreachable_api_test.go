@@ -65,7 +65,7 @@ func TestReconcile_NoRebuildWhileAControlPlaneAnswers(t *testing.T) {
 		arrange func(t *testing.T, c *liveCluster)
 		cause   string
 	}{
-		{name: "its Kubernetes port", cause: "failed to create talos client", arrange: func(t *testing.T, c *liveCluster) {
+		{name: "its Kubernetes port", cause: "did not say which it is", arrange: func(t *testing.T, c *liveCluster) {
 			c.talos.dead = "127.0.0.10"
 			listener, err := net.Listen("tcp", "127.0.0.10:6443")
 			require.NoError(t, err)

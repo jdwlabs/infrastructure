@@ -267,10 +267,11 @@ a kill there leaves Terraform's child processes running. Closing the console
 window does not let Terraform finish: Windows ends the processes a few seconds
 later, which can leave the lock held and the state behind.
 
-If `reconcile` (also part of `up`) cannot refresh the kubeconfig from the first
-control plane, it stops with the error and leaves the bootstrap record as it is.
-Only when no recorded control plane serves the Kubernetes API or answers an
-authenticated Talos call does it ask whether to rebuild: answer `y` for recreated
+`reconcile` (also part of `up`) renews an expired kubeconfig from the first
+control plane that is proven to be its VM and gives one. If none does, it stops
+with the error and leaves the bootstrap record as it is. Only when no recorded
+control plane serves the Kubernetes API or answers an authenticated Talos call
+does it ask whether to rebuild: answer `y` for recreated
 VMs, not for a short outage. Each one is asked within its own time limit, and one
 without an address in the record stops the offer. `--auto-approve` does not
 answer it and stops the run instead.
