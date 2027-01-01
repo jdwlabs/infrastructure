@@ -1,11 +1,14 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"net"
 	"slices"
+	"strings"
+	"time"
 
 	"github.com/jdwlabs/infrastructure/bootstrap/internal/talos"
 	"github.com/jdwlabs/infrastructure/bootstrap/internal/types"
@@ -15,6 +18,7 @@ import (
 // cluster needs.
 type removalTalos interface {
 	GetEtcdMembers(ctx context.Context, endpoint net.IP) ([]talos.EtcdMember, error)
+	GetEtcdStatus(ctx context.Context, ip net.IP) (talos.EtcdStatus, error)
 	GetEtcdMemberIDByIP(ctx context.Context, endpoint, nodeIP net.IP) (uint64, error)
 	RemoveEtcdMember(ctx context.Context, endpoint net.IP, memberID uint64) error
 	ResetNode(ctx context.Context, ip net.IP, graceful bool) error
@@ -58,6 +62,10 @@ func requireAddresses(deployed *types.ClusterState, plan *types.ReconcilePlan) e
 	return nil
 }
 
+// etcdProbeTimeout bounds each question to a control plane. A hung node must
+// count as one that does not answer rather than stall the run.
+var etcdProbeTimeout = 10 * time.Second
+
 // controlPlaneRemoval is what the departing control planes may be removed with.
 type controlPlaneRemoval struct {
 	// endpoint is a control plane that stays and answered.
@@ -96,11 +104,36 @@ func checkControlPlaneRemoval(
 		return refuse("no recorded control plane would remain")
 	}
 
-	// Any of them may be the dead one, so ask until one answers.
+	// A listed member may be dead, so each control plane is asked about itself.
+	statuses := make(map[types.VMID]talos.EtcdStatus)
+	silent := make(map[types.VMID]error)
+	for _, cp := range recorded {
+		if cp.IP == nil {
+			silent[cp.VMID] = errors.New("the record has no address for it")
+			continue
+		}
+		status, err := probeEtcdStatus(ctx, nodes, cp.IP)
+		if err == nil {
+			err = status.Healthy()
+		}
+		if err != nil {
+			silent[cp.VMID] = err
+			continue
+		}
+		statuses[cp.VMID] = status
+	}
+	if err := ctx.Err(); err != nil {
+		return refuse("interrupted: %w", err)
+	}
+
 	var members []talos.EtcdMember
 	var failures []error
 	for _, cp := range staying {
-		list, err := nodes.GetEtcdMembers(ctx, cp.IP)
+		if err := silent[cp.VMID]; err != nil {
+			failures = append(failures, fmt.Errorf("VMID %d: %w", cp.VMID, err))
+			continue
+		}
+		list, err := probeEtcdMembers(ctx, nodes, cp.IP)
 		if err == nil {
 			removal.endpoint, members = cp.IP, list
 			break
@@ -108,7 +141,8 @@ func checkControlPlaneRemoval(
 		failures = append(failures, fmt.Errorf("VMID %d: %w", cp.VMID, err))
 	}
 	if removal.endpoint == nil {
-		return refuse("no staying control plane gave the etcd members: %w", errors.Join(failures...))
+		return refuse("no staying control plane answered for etcd: %w. "+
+			"Bring one back and run again", errors.Join(failures...))
 	}
 
 	// A departing control plane missing from the list is only taken as removed
@@ -134,14 +168,61 @@ func checkControlPlaneRemoval(
 		removal.gone[cp.VMID] = true
 	}
 
-	healthy, count := len(members), len(recorded)-len(removal.gone)
-	toRemove := len(departing) - len(removal.gone)
-	for i := range toRemove {
-		if err := talos.RemovalQuorum(healthy, count); err != nil {
-			return refuse("removal %d/%d: %w", i+1, toRemove, err)
+	// A member answers only if the node at its address says it is that member.
+	answering := make(map[types.VMID]bool)
+	var notAnswering []string
+	for _, cp := range recorded {
+		if removal.gone[cp.VMID] {
+			continue
 		}
-		healthy--
+		status, ok := statuses[cp.VMID]
+		listed := slices.ContainsFunc(members, func(member talos.EtcdMember) bool {
+			_, at := talos.FindEtcdMember([]talos.EtcdMember{member}, cp.IP)
+			return at && member.ID == status.MemberID
+		})
+		switch {
+		case ok && listed:
+			answering[cp.VMID] = true
+		case ok:
+			notAnswering = append(notAnswering, fmt.Sprintf("VMID %d (not an etcd member)", cp.VMID))
+		default:
+			notAnswering = append(notAnswering, fmt.Sprintf("VMID %d (%v)", cp.VMID, silent[cp.VMID]))
+		}
+	}
+
+	// A recorded control plane that has not joined still raises the majority needed.
+	healthy, count := len(answering), max(len(members), len(recorded)-len(removal.gone))
+	var toRemove []types.VMID
+	for _, vmid := range departing {
+		if !removal.gone[vmid] {
+			toRemove = append(toRemove, vmid)
+		}
+	}
+	for i, vmid := range toRemove {
+		// Removing a member that does not answer takes no healthy one away.
+		after := healthy
+		if answering[vmid] {
+			after--
+		}
+		if err := talos.RemovalQuorum(after+1, count); err != nil {
+			return refuse("removal %d/%d, VMID %d: %w. Not answering: %s. "+
+				"Bring those back, or keep more control planes in the tfvars, then run again",
+				i+1, len(toRemove), vmid, err, cmp.Or(strings.Join(notAnswering, ", "), "none"))
+		}
+		healthy = after
 		count--
 	}
 	return removal, nil
+}
+
+func probeEtcdStatus(ctx context.Context, nodes removalTalos, ip net.IP) (talos.EtcdStatus, error) {
+	ctx, cancel := context.WithTimeout(ctx, etcdProbeTimeout)
+	defer cancel()
+	return nodes.GetEtcdStatus(ctx, ip)
+}
+
+func probeEtcdMembers(ctx context.Context, nodes removalTalos, ip net.IP) ([]talos.EtcdMember, error) {
+	ctx, cancel := context.WithTimeout(ctx, etcdProbeTimeout)
+	defer cancel()
+	return nodes.GetEtcdMembers(ctx, ip)
 }
