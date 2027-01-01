@@ -248,24 +248,51 @@ later, which can leave the lock held and the state behind.
 
 If `reconcile` (also part of `up`) cannot refresh the kubeconfig from the first
 control plane, it stops with the error and leaves the bootstrap record as it is.
-Only when no recorded control plane serves the Kubernetes API or answers for its
-etcd members does it ask whether to rebuild: answer `y` for recreated VMs, not
-for a short outage. `--auto-approve` does not answer it and stops the run
-instead.
+Only when no recorded control plane serves the Kubernetes API or answers an
+authenticated Talos call does it ask whether to rebuild: answer `y` for recreated
+VMs, not for a short outage. Each one is asked within its own time limit, and one
+without an address in the record stops the offer. `--auto-approve` does not
+answer it and stops the run instead.
 
 The quorum check runs again after the question, before the first node is
 removed, and before and after the drain of each control plane. A refusal after
 the drain leaves that node cordoned.
 
-A node that the cluster's node list no longer holds counts as drained, but only
-if every listed node has an address in the record: one with another address may
-be the same node, still running. A node whose drain fails, or cannot be attempted, stops `up`, `down` and
-`reconcile` before it is reset or destroyed. Nodes may be left cordoned
-(`kubectl uncordon <node>`), and nodes removed earlier in the run stay removed.
-`--allow-failed-drain` carries on regardless; `--force` and `--auto-approve` do
-not imply it. Draining every node for `down` can fail on a PodDisruptionBudget,
-such as Longhorn's on the last replica: `down` then needs `--allow-failed-drain`,
-or `--skip-drain` to drain nothing.
+### Which machine a removal acts on
+
+The record names a node by its address, and DHCP can hand that address to another
+server. So before anything is done to a node, `talops` reads the VM's SMBIOS UUID
+from Proxmox over SSH and requires it to match:
+
+- the system UUID of the Kubernetes node listed at the address
+- the system UUID the machine at the address gives over Talos, if one answers
+
+Otherwise it stops, says what answers there and leaves it alone. This covers
+`up`, `reconcile` and the drains of `down`. No flag overrides it for a removal;
+`talops down --skip-drain` destroys without draining, and `--allow-failed-drain`
+lets `down` go on while still draining only the nodes it identified. A machine
+that answers nothing is removed from the cluster but not reset.
+
+`up` and `reconcile` also refuse to remove a node whose address the record gives
+to a second node. They therefore need the Proxmox SSH access that `reconcile`
+already uses, host keys included.
+
+If the VM is gone from Proxmox but its Kubernetes node is still listed, delete
+that node object (`kubectl delete node <node>`) and run again.
+
+### Failed drains
+
+A node counts as drained without a drain only if it is not listed at all: every
+listed node has an address in the record, no two share one, and none has the VM's
+system UUID. A node whose drain fails, or cannot be attempted, stops `up`, `down`
+and `reconcile` before it is reset or destroyed. A drain waits five minutes for
+pods to leave (`--drain-timeout`); running the command again may be all it takes.
+Nodes may be left cordoned (`kubectl uncordon <node>`), and nodes removed earlier
+in the run stay removed; the error names both. `--allow-failed-drain` carries on
+regardless; `--force` and `--auto-approve` do not imply it. Draining every node
+for `down` can fail on a PodDisruptionBudget, such as Longhorn's on the last
+replica: `down` then needs `--allow-failed-drain`, or `--skip-drain` to drain
+nothing.
 
 `talops down` and `talops up` both plan before they touch a node. If Terraform
 refuses the plan, or you decline it, no node is drained or reset. `up` removes
@@ -277,7 +304,8 @@ before asking if:
 - the plan deletes a control plane or worker VM that the bootstrap record does
   not list. `--destroy-unrecorded-vms` applies it anyway, with no drain or etcd
   removal for those VMs; `--auto-approve` does not imply it
-- a departing node has no address in the record
+- a departing node has no address in the record, or shares it with another
+- a departing node cannot be proved to be its VM
 - `--cluster` names another cluster than `cluster_name` in the tfvars
 
 If a run stops after removing a node and before its VM is deleted, `up` and
