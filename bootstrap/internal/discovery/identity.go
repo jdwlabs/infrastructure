@@ -121,7 +121,7 @@ func (s *Scanner) output(ctx context.Context, host net.IP, command string) ([]by
 	}
 	done := make(chan result, 1)
 	go func() {
-		client, err := s.getConn(host)
+		client, err := s.getConnContext(ctx, host)
 		if err != nil {
 			done <- result{err: err}
 			return
