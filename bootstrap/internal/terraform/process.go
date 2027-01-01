@@ -17,6 +17,9 @@ var stopGrace = 10 * time.Minute
 // readStopGrace is the same for commands that write no state.
 var readStopGrace = 10 * time.Second
 
+const unsafeState = "the state may be missing its last changes and the state lock may still be held; " +
+	"run `terraform plan` before anything else"
+
 // tfCmd runs Terraform so that a cancel interrupts it and waits for it, rather
 // than killing it outright.
 type tfCmd struct {
@@ -68,18 +71,19 @@ func (c *tfCmd) finish(err error) error {
 	}
 	killTree(c.Process)
 
-	killed := c.ProcessState == nil || c.ProcessState.ExitCode() == -1 || time.Since(c.cancelledAt) >= c.WaitDelay
 	var outcome string
 	switch {
 	case !c.locks:
 		outcome = "was cancelled"
-	case killed:
-		outcome = fmt.Sprintf("did not exit within %s and was killed: the state may be missing its last changes "+
-			"and the state lock may still be held; run `terraform plan` before anything else", c.WaitDelay)
-	case c.ProcessState.Success():
+	case c.ProcessState != nil && c.ProcessState.Success():
 		outcome = "was cancelled, but had finished its work"
+	case time.Since(c.cancelledAt) >= c.WaitDelay:
+		outcome = fmt.Sprintf("did not exit within %s and was killed: %s", c.WaitDelay, unsafeState)
+	case c.ProcessState == nil || c.ProcessState.ExitCode() == -1:
+		outcome = "was ended by a signal before it could finish: " + unsafeState
 	default:
-		outcome = "was interrupted and exited by itself: the state holds what it finished and the rest was not done"
+		outcome = "was interrupted and exited with an error: see its own output for what it finished, " +
+			"and if it left errored.tfstate, the state was not uploaded"
 	}
 	// The error only reaches stderr, which may be gone by now.
 	c.logger.Warn(fmt.Sprintf("terraform %s %s", c.name, outcome))

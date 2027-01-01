@@ -224,13 +224,15 @@ terminal leaves the run going. If the terminal closes, or Ctrl-C also stops a
 `console.log` in the run's log directory, which is where to read how it ended
 (`SUMMARY.txt` next to it has the same as the run's error):
 
-- Terraform exited by itself. The state holds what it finished; the rest was not
-  done. Run `talops infra plan` to see what is left.
+- Terraform exited by itself after the interrupt. Its own output says what it
+  finished, and `talops infra plan` shows what is left. If it could not upload
+  the state, it leaves `errored.tfstate` in the Terraform directory: push that
+  with `terraform state push errored.tfstate` before another apply.
 - Terraform was still running 10 minutes after the interrupt (10 seconds for a
-  command that writes no state) and was killed, with its child processes. The
-  state may be missing its last changes and the lock may still be held. Run
-  `terraform plan` before anything else, and `terraform force-unlock <ID>` only
-  once no Terraform process is left.
+  command that writes no state) and was killed, with its child processes, or a
+  signal ended it before it could finish. The state may be missing its last
+  changes and the lock may still be held. Run `terraform plan` before anything
+  else, and `terraform force-unlock <ID>` only once no Terraform process is left.
 
 A cancel before the destroy apply powers off no further VM and destroys nothing
 with Terraform. Nodes already drained and VMs already powered off stay that way.
