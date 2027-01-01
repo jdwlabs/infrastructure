@@ -68,7 +68,8 @@ func TestCancelInterruptsAndWaitsForAnOrderlyExit(t *testing.T) {
 
 	require.ErrorIs(t, err, context.Canceled)
 	assert.FileExists(t, filepath.Join(dir, "state-written"))
-	assert.ErrorContains(t, err, "exited by itself")
+	assert.ErrorContains(t, err, "exited with an error")
+	assert.ErrorContains(t, err, "errored.tfstate")
 }
 
 func TestCancelKillsAHangingTerraformAfterTheLimit(t *testing.T) {
@@ -84,6 +85,17 @@ func TestCancelKillsAHangingTerraformAfterTheLimit(t *testing.T) {
 	assert.FileExists(t, filepath.Join(dir, "interrupted"))
 	assert.ErrorContains(t, err, "was killed")
 	assert.ErrorContains(t, err, "state lock may still be held")
+}
+
+func TestCancelDoesNotReportALimitThatNeverPassed(t *testing.T) {
+	// No trap: the interrupt ends it, as it does before Terraform handles it.
+	runner, dir := fakeProcess(t, ": > ready\nexec sleep 60\n")
+
+	err := cancelOnceReady(t, dir, func(ctx context.Context) error { return runner.Apply(ctx, "plan") })
+
+	assert.ErrorContains(t, err, "ended by a signal")
+	assert.ErrorContains(t, err, "state lock may still be held")
+	assert.NotContains(t, err.Error(), "did not exit within")
 }
 
 func TestCancelLeavesNoChildProcess(t *testing.T) {
@@ -124,7 +136,7 @@ echo run >> runs
 		return runner.ApplyWithRetry(ctx, "plan", 3, time.Millisecond)
 	})
 
-	assert.ErrorContains(t, err, "the rest was not done")
+	assert.ErrorContains(t, err, "was interrupted")
 	data, readErr := os.ReadFile(filepath.Join(dir, "runs"))
 	require.NoError(t, readErr)
 	assert.Equal(t, "run\n", string(data))
