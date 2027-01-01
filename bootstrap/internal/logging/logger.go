@@ -49,16 +49,6 @@ type RunSession struct {
 	BootstrapNeeded bool
 }
 
-// lossyWriter reports every write as done. A closed terminal or pipe must not
-// stop what is written after it to the log file, nor the copying of a child
-// process's output, which would then die on its next line.
-type lossyWriter struct{ w io.Writer }
-
-func (l lossyWriter) Write(p []byte) (int, error) {
-	_, _ = l.w.Write(p)
-	return len(p), nil
-}
-
 // NewRunSession creates a timestamped run directory, opens log files,
 // and builds a tee'd zap.Logger writing to stderr + console.log + structured.log.
 func NewRunSession(cfg *types.Config) (*RunSession, error) {
@@ -93,8 +83,11 @@ func NewRunSession(cfg *types.Config) (*RunSession, error) {
 	// Parse log level
 	level := parseZapLevel(cfg.LogLevel)
 
+	// Shared, so that log lines and command output keep their order on stderr.
+	terminal := &terminalWriter{w: os.Stderr}
+
 	// Build tee core
-	teeCore := buildTeeCore(level, cfg.NoColor, consoleFile, structuredFile)
+	teeCore := buildTeeCore(level, cfg.NoColor, terminal, consoleFile, structuredFile)
 
 	logger := zap.New(teeCore, zap.AddStacktrace(zap.FatalLevel))
 
@@ -103,7 +96,7 @@ func NewRunSession(cfg *types.Config) (*RunSession, error) {
 		StartTime:   now,
 		Logger:      logger,
 		AuditLog:    NewAuditLogger(auditFile),
-		Console:     io.MultiWriter(lossyWriter{os.Stderr}, consoleFile),
+		Console:     io.MultiWriter(terminal, consoleFile),
 		ConsoleFile: consoleFile,
 		NoColor:     cfg.NoColor,
 		Config:      cfg,
@@ -126,7 +119,7 @@ func NewRunSession(cfg *types.Config) (*RunSession, error) {
 // buildTeeCore creates a zapcore.Core that fans out to 3 sinks:
 // stderr + console.log (simple colored), structured.log (JSON)
 // stderr + console.log (simple colored with key=value fields), structured.log (JSON)
-func buildTeeCore(level zapcore.Level, noColor bool, consoleFile, structuredFile io.Writer) zapcore.Core {
+func buildTeeCore(level zapcore.Level, noColor bool, terminal, consoleFile, structuredFile io.Writer) zapcore.Core {
 	consoleCfg := newConsoleEncoderConfig(noColor)
 	consoleEncoder := &kvEncoder{
 		inner:   zapcore.NewConsoleEncoder(consoleCfg),
@@ -144,7 +137,7 @@ func buildTeeCore(level zapcore.Level, noColor bool, consoleFile, structuredFile
 	})
 
 	return zapcore.NewTee(
-		zapcore.NewCore(consoleEncoder, zapcore.Lock(os.Stderr), levelEnabler),
+		zapcore.NewCore(consoleEncoder, zapcore.AddSync(terminal), levelEnabler),
 		zapcore.NewCore(consoleEncoder.Clone(), zapcore.AddSync(consoleFile), levelEnabler),
 		zapcore.NewCore(jsonEncoder, zapcore.AddSync(structuredFile), levelEnabler),
 	)
