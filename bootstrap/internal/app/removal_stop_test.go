@@ -40,13 +40,14 @@ func TestRunUp_StopNamesWhatWasRemovedAndHowToGoOn(t *testing.T) {
 	for _, want := range []string{
 		"Already removed from the cluster and the record: VMIDs [300].",
 		"VMID 301: may be cordoned, the drain did not finish",
-		"kubectl --context test uncordon worker-1",
 		"Run the command again first",
 		"Terraform has applied nothing",
 		"`talops up` again",
 	} {
 		assert.ErrorContains(t, err, want)
 	}
+	// The command is printed once, in the recovery steps.
+	assert.Equal(t, 1, strings.Count(c.console.String()+err.Error(), "uncordon worker-1"))
 }
 
 func TestReconcile_FailedDrainStopsAndSaysSo(t *testing.T) {

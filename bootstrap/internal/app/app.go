@@ -27,6 +27,8 @@ type App struct {
 	Version string
 
 	// removalTalos stands in for the Talos API when nodes are removed. Nil
+	// touched holds the nodes this run drained or reset while removing them.
+	touched []touchedNode
 	// means the cluster's own client.
 	removalTalos removalTalos
 	// proxmox stands in for the Proxmox hosts. Nil means those of the tfvars.

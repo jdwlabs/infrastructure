@@ -189,8 +189,5 @@ func (app *App) removalStopped(err error, removed []types.VMID, vmid types.VMID,
 		state = "untouched"
 	}
 	current := fmt.Sprintf("VMID %d: %s", vmid, state)
-	if progress.name != "" && progress.state != "" {
-		current += fmt.Sprintf(" (to put it back to work: kubectl --context %s uncordon %s)", app.Cfg.ClusterName, progress.name)
-	}
 	return fmt.Errorf("%w\nAlready removed from the cluster and the record: %s.\n%s.\n%s", err, done, current, next)
 }
