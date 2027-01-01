@@ -247,6 +247,10 @@ it ended (`SUMMARY.txt` next to it has the same as the run's error):
 
 A cancel before the destroy apply powers off no further VM and destroys nothing
 with Terraform. Nodes already drained and VMs already powered off stay that way.
+A destroy that stops after its confirmation prints the VMs and nodes with the
+commands to start and uncordon them, to finish the teardown
+(`talops down --skip-drain`), or to clear the record once the VMs are gone
+(`talops down --clear-record`).
 
 On Windows `talops` cannot send the interrupt itself. A Ctrl-C at the console
 reaches Terraform directly, and so does a second one, which makes Terraform

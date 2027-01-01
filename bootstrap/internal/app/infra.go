@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -308,6 +309,9 @@ type destroyOptions struct {
 	// beforeDestroy runs once the plan is accepted and confirmed, before any VM
 	// is stopped. An error stops the destroy.
 	beforeDestroy func(context.Context) error
+	// drainedNodes is filled by beforeDestroy with the Kubernetes nodes it
+	// drained, for the recovery steps.
+	drainedNodes map[types.VMID]string
 }
 
 // planEffects lists the resources a plan deletes, and any it changes that lie
@@ -358,11 +362,12 @@ func deletedTalosVMs(plan *terraform.PlanOutput) (map[types.VMID]types.Role, err
 // account for: the record is how a wrong or foreign state is told apart from
 // the cluster being torn down. Recorded VMs the state no longer lists only warn,
 // since that is what a destroy that stopped part way leaves.
-func (app *App) checkRecordedVMs(ctx context.Context, runner *terraform.Runner, talosVMs int, opts destroyOptions) error {
+func (app *App) checkRecordedVMs(ctx context.Context, runner *terraform.Runner, talosVMs int, opts destroyOptions) ([]stateVM, error) {
 	stateOutput, err := runner.ShowStateJSON(ctx)
 	if err != nil {
-		return fmt.Errorf("read the VMs in state: %w", err)
+		return nil, fmt.Errorf("read the VMs in state: %w", err)
 	}
+	var vms []stateVM
 	var inState, pending, unrecorded []types.VMID
 	for _, target := range talosNodeTargets {
 		role := types.RoleWorker
@@ -370,6 +375,7 @@ func (app *App) checkRecordedVMs(ctx context.Context, runner *terraform.Runner, 
 			role = types.RoleControlPlane
 		}
 		for _, vm := range vmsToStop(stateOutput, []string{target}) {
+			vms = append(vms, vm)
 			vmid := types.VMID(vm.id)
 			switch {
 			case removedAwaitingDelete(opts.record, vmid, role):
@@ -397,18 +403,18 @@ func (app *App) checkRecordedVMs(ctx context.Context, runner *terraform.Runner, 
 			_, _ = fmt.Fprintf(app.Session.Console, "\nWARNING: the bootstrap record lists VMID(s) %v, which Terraform state no longer holds. "+
 				"They are not destroyed by this run: if any still exists in Proxmox, remove it by hand.\n", gone)
 		}
-		return nil
+		return vms, nil
 	}
 
 	mismatch := fmt.Sprintf("terraform state holds %d Talos VM(s) with VMIDs %v, but the bootstrap record of cluster %q lists %v",
 		talosVMs, all, app.Cfg.ClusterName, recorded)
 	if !opts.allowUnrecorded {
-		return fmt.Errorf("%s: check that this is the right cluster and state. "+
+		return nil, fmt.Errorf("%s: check that this is the right cluster and state. "+
 			"To destroy them anyway, such as the leftovers of a failed bootstrap, run `talops down --destroy-unrecorded-vms`", mismatch)
 	}
 	app.Logger.Warn("destroying VMs the bootstrap record does not account for; unrecorded nodes are not drained",
 		zap.String("mismatch", mismatch))
-	return nil
+	return vms, nil
 }
 
 // checkPlannedVMs holds the destroy plan to the record too: the state may have
@@ -432,6 +438,16 @@ func (app *App) checkPlannedVMs(plan *terraform.PlanOutput, opts destroyOptions)
 		"nothing was destroyed", unrecorded, app.Cfg.ClusterName)
 }
 
+// unreadableState adds what to do when Terraform cannot say what exists.
+func unreadableState(err error, tfDir string, opts destroyOptions) error {
+	advice := fmt.Sprintf("nothing was changed; get `terraform -chdir=%s state list` working, then run the command again", tfDir)
+	if opts.clusterRecorded {
+		advice += fmt.Sprintf(". If VMIDs %v are confirmed gone, run `talops down --clear-record` once it works",
+			slices.Sorted(slices.Values(opts.recorded)))
+	}
+	return fmt.Errorf("%w\n%s", err, advice)
+}
+
 // printPreDestroyChecklist reminds the operator what a configured cluster needs
 // before its machines go. Callers that drain the nodes themselves set drains.
 func (app *App) printPreDestroyChecklist(drains bool) {
@@ -451,7 +467,7 @@ func (app *App) printPreDestroyChecklist(drains bool) {
 
 // destroyInfra plans and carries out a destroy. It returns true when nothing it
 // was asked to destroy is left, and false when it stopped without destroying.
-func (app *App) destroyInfra(ctx context.Context, tfDir string, opts destroyOptions) (bool, error) {
+func (app *App) destroyInfra(ctx context.Context, tfDir string, opts destroyOptions) (destroyed bool, err error) {
 	force := opts.force
 	box := logging.NewBox(app.Session.Console, app.Cfg.NoColor)
 	if force {
@@ -479,22 +495,23 @@ func (app *App) destroyInfra(ctx context.Context, tfDir string, opts destroyOpti
 	// Init
 	app.Logger.Info("initializing terraform")
 	if err := runner.Init(ctx); err != nil {
-		return false, err
+		return false, unreadableState(err, tfDir, opts)
 	}
 
 	// Check state via the backend (a local terraform.tfstate only exists with
 	// the legacy local backend; state list works for local and remote alike)
 	resources, err := runner.StateList(ctx)
 	if err != nil {
-		return false, fmt.Errorf("state list: %w", err)
+		return false, unreadableState(fmt.Errorf("state list: %w", err), tfDir, opts)
 	}
 
 	resources = filterTargets(resources, opts.targets)
 	talosVMs := len(filterTargets(resources, talosNodeTargets))
 	if talosVMs == 0 && opts.clusterRecorded {
-		return false, fmt.Errorf("terraform state lists no Talos nodes, but the bootstrap record still describes a cluster: " +
-			"check that this is the right state; the record is unchanged. " +
-			"If the machines really are gone, run `talops down --clear-record`")
+		return false, fmt.Errorf("terraform state lists no Talos nodes, but the bootstrap record still describes a cluster: "+
+			"check that this is the right state; the record is unchanged. "+
+			"If the machines really are gone (`pvesh get /cluster/resources --type vm` on a Proxmox host lists none of VMIDs %v), "+
+			"run `talops down --clear-record`", slices.Sorted(slices.Values(opts.recorded)))
 	}
 	if len(resources) == 0 {
 		app.Logger.Info("no resources to destroy in state")
@@ -502,7 +519,8 @@ func (app *App) destroyInfra(ctx context.Context, tfDir string, opts destroyOpti
 	}
 	app.Logger.Info("resources in state", zap.Int("count", len(resources)))
 
-	if err := app.checkRecordedVMs(ctx, runner, talosVMs, opts); err != nil {
+	vms, err := app.checkRecordedVMs(ctx, runner, talosVMs, opts)
+	if err != nil {
 		return false, err
 	}
 
@@ -580,6 +598,15 @@ func (app *App) destroyInfra(ctx context.Context, tfDir string, opts destroyOpti
 
 	// From here on only the caller cancels.
 	ctx = callerCtx
+
+	// Nodes are drained and VMs stopped from here, so a failure needs more than
+	// its error.
+	defer func() {
+		// An identity refusal comes before the first drain, so there is nothing to undo.
+		if err != nil && !errors.Is(err, errIdentity) {
+			app.printDestroyRecovery(vms, opts.beforeDestroy != nil, opts.drainedNodes)
+		}
+	}()
 
 	if opts.beforeDestroy != nil {
 		if err := opts.beforeDestroy(ctx); err != nil {
@@ -786,6 +813,7 @@ func (app *App) RunInfraCleanup(tfDir string, all bool) error {
 type stateVM struct {
 	id   int
 	node string
+	name string
 }
 
 // vmsToStop lists the VMs in state that a destroy of targets is about to remove.
@@ -811,7 +839,8 @@ func vmsToStop(stateOutput *terraform.StateOutput, targets []string) []stateVM {
 		if nodeName == "" {
 			nodeName = "pve1"
 		}
-		vms = append(vms, stateVM{id: int(vmID), node: nodeName})
+		name, _ := r.Values["name"].(string)
+		vms = append(vms, stateVM{id: int(vmID), node: nodeName, name: name})
 	}
 	return vms
 }
