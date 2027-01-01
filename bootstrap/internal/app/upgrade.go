@@ -261,10 +261,26 @@ func (app *App) upgradeOneNode(ctx context.Context, entry upgradeNodeEntry, targ
 	// the node: a rollback suggested for an unchanged node could revert a
 	// healthy one.
 	advice := "nothing was changed on the node"
+	// cordoned is the node this run has cordoned and not yet let back.
+	var cordoned string
+	// requested: the node may be running something else than before.
+	var requested bool
 	defer func() {
-		if err != nil {
-			err = fmt.Errorf("%w (%s)", err, advice)
+		if err == nil {
+			return
 		}
+		// A rollback goes by the address too, so it is not advised for one that
+		// is no longer the node.
+		if requested && (errors.Is(err, errIdentity) ||
+			app.proveMachine(ctx, entry.VMID, entry.IP, deps.SystemUUID) != nil) {
+			advice = fmt.Sprintf("the upgrade was requested, but what answers at %s is not proven to be the node: "+
+				"do not roll back or reset by that address", entry.IP)
+		}
+		if cordoned != "" {
+			advice += fmt.Sprintf("; node %s is still cordoned: once it is proven and healthy, "+
+				"`kubectl --context %s uncordon %s`", cordoned, app.Cfg.ClusterName, cordoned)
+		}
+		err = fmt.Errorf("%w (%s)", err, advice)
 	}()
 
 	targetImage := target.image
@@ -333,24 +349,22 @@ func (app *App) upgradeOneNode(ctx context.Context, entry upgradeNodeEntry, targ
 			if err := deps.CordonNode(ctx, nodeName); err != nil {
 				return fmt.Errorf("cordon worker %s: %w", nodeName, err)
 			}
+			cordoned = nodeName
 		}
 
 		if err := app.proveUpgradeNode(ctx, deps, entry, nodeName); err != nil {
-			if entry.Role == types.RoleWorker {
-				advice = fmt.Sprintf("the node was not upgraded but is still cordoned: once it is proven, "+
-					"`kubectl --context %s uncordon %s`", app.Cfg.ClusterName, nodeName)
-			}
+			advice = "the node was not upgraded"
 			return err
 		}
+		requested = true
 		if err := deps.Upgrade(ctx, entry.IP, targetImage); err != nil {
 			advice = "the upgrade request failed and may not have reached the node: check it, " +
 				"and use `talosctl rollback` only if its version, schematic or installer marker changed from " + before
-			if entry.Role == types.RoleWorker {
+			if cordoned != "" {
 				if proofErr := app.proveUpgradeNode(ctx, deps, entry, nodeName); proofErr != nil {
 					log.Warn("leaving the node cordoned", zap.Error(proofErr))
-					advice += fmt.Sprintf("; node %s is still cordoned", nodeName)
-				} else {
-					_ = deps.UncordonNode(ctx, nodeName)
+				} else if deps.UncordonNode(ctx, nodeName) == nil {
+					cordoned = ""
 				}
 			}
 			return fmt.Errorf("trigger upgrade: %w", err)
@@ -392,13 +406,12 @@ func (app *App) upgradeOneNode(ctx context.Context, entry upgradeNodeEntry, targ
 	// Workers: uncordon and then wait for Longhorn to heal before the next worker.
 	if entry.Role == types.RoleWorker {
 		if err := app.proveUpgradeNode(ctx, deps, entry, nodeName); err != nil {
-			advice = fmt.Sprintf("the node is still cordoned: once it is proven, "+
-				"`kubectl --context %s uncordon %s`", app.Cfg.ClusterName, nodeName)
 			return err
 		}
 		if err := deps.UncordonNode(ctx, nodeName); err != nil {
 			return fmt.Errorf("uncordon worker %s: %w", nodeName, err)
 		}
+		cordoned = ""
 		// Give Longhorn time to replicate data back before stressing the next node.
 		if err := deps.WaitForLonghornVolumesHealthy(ctx, upgradeNodeTimeout); err != nil {
 			return fmt.Errorf("longhorn volumes degraded after upgrading %s: %w", entry.IP, err)

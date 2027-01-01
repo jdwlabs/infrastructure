@@ -1103,3 +1103,24 @@ func TestRunUpgrade_VetsEveryNodeBeforeTheFirst(t *testing.T) {
 	require.ErrorContains(t, err, "VMID 202")
 	assert.Zero(t, deps.upgradeCount)
 }
+
+func TestRunUpgrade_AfterTheRebootSaysWhatNotToDoToAnUnprovenAddress(t *testing.T) {
+	deps := &mockUpgradeDeps{nodeVersions: map[string]string{"192.168.1.41": "v1.12.3"}}
+	deps.moved = func(string) bool { return deps.upgradeCount > 0 }
+
+	err := autoApproveApp(t).runUpgradeWithState(context.Background(), singleWorkerState(), nil, testTargetImage, deps)
+
+	require.ErrorContains(t, err, "do not roll back or reset by that address")
+	assert.ErrorContains(t, err, "is still cordoned")
+	assert.NotContains(t, err.Error(), "use `talosctl rollback`")
+}
+
+func TestRunUpgrade_ProvesAControlPlaneBeforeItsHealthChecks(t *testing.T) {
+	deps := &mockUpgradeDeps{nodeVersions: map[string]string{"192.168.1.21": "v1.12.3", "192.168.1.22": "v1.12.3"}}
+	deps.moved = func(string) bool { return deps.upgradeCount > 0 }
+
+	err := autoApproveApp(t).runUpgradeWithState(context.Background(), twoCPState(), nil, testTargetImage, deps)
+
+	require.ErrorContains(t, err, "cannot prove which machine this is")
+	assert.Empty(t, deps.etcdIPs, "the health checks ran against an unproven machine")
+}
