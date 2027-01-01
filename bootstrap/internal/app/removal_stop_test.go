@@ -30,6 +30,7 @@ func (c *liveCluster) failDrainOf(t *testing.T, node string) {
 }
 
 func TestRunUp_StopNamesWhatWasRemovedAndHowToGoOn(t *testing.T) {
+	allowSeveralVMs(t)
 	c := newLiveCluster(t)
 	c.withoutWorkers(t)
 	c.failDrainOf(t, "worker-1")

@@ -83,6 +83,7 @@ func TestDeploy_ReplacesNoWorkerThatIsNotProven(t *testing.T) {
 }
 
 func TestDeploy_ReplacesOnlyOneWorkerAtATime(t *testing.T) {
+	allowSeveralVMs(t)
 	for name, deploy := range deploys {
 		t.Run(name, func(t *testing.T) {
 			c := newLiveCluster(t)

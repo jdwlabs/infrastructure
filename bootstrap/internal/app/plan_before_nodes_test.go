@@ -878,6 +878,7 @@ func (c *liveCluster) requireNothingRemoved(t *testing.T) {
 }
 
 func TestRunUp_FailedRemovalCheckStopsBeforeTheQuestion(t *testing.T) {
+	allowSeveralVMs(t)
 	tests := []struct {
 		name    string
 		arrange func(t *testing.T, c *liveCluster)
@@ -933,6 +934,7 @@ func TestRunUp_FailedRemovalCheckStopsBeforeTheQuestion(t *testing.T) {
 }
 
 func TestRunUp_FailedEtcdRemovalStopsBeforeApply(t *testing.T) {
+	allowSeveralVMs(t)
 	for name, arrange := range map[string]func(*fakeTalos){
 		"member lookup": func(f *fakeTalos) { f.memberErr = errors.New("etcd is unreachable") },
 		"removal":       func(f *fakeTalos) { f.removeMemberErr = errors.New("etcd is unreachable") },
@@ -959,6 +961,7 @@ func TestRunUp_FailedEtcdRemovalStopsBeforeApply(t *testing.T) {
 }
 
 func TestRunUp_NamesPlanAddressesAndDepartingNodesBeforeAsking(t *testing.T) {
+	allowSeveralVMs(t)
 	c := newLiveCluster(t)
 	c.planUp(t, cp2Address, worker1Address)
 	c.controlPlanes(t, 2)
@@ -1274,6 +1277,7 @@ func TestRunUp_TFVarsEditedDuringTheQuestionRemovesNothingMore(t *testing.T) {
 }
 
 func TestRunUp_ControlPlaneRemovalKeepsQuorum(t *testing.T) {
+	allowSeveralVMs(t)
 	for keep, allowed := range map[int]bool{2: true, 1: false, 0: false} {
 		t.Run(fmt.Sprintf("3 to %d", keep), func(t *testing.T) {
 			c := newLiveCluster(t)
@@ -1321,6 +1325,7 @@ func TestRemoveNodeFromCluster_NoEndpointIsAnError(t *testing.T) {
 }
 
 func TestRunUp_DeletingAnUnrecordedVMIsRefused(t *testing.T) {
+	allowSeveralVMs(t)
 	for name, arrange := range unrecorded {
 		for _, autoApprove := range []bool{false, true} {
 			t.Run(name+map[bool]string{false: "", true: " auto-approve"}[autoApprove], func(t *testing.T) {
@@ -1419,6 +1424,7 @@ func (c *liveCluster) cancelDuring(t *testing.T, call string) context.Context {
 }
 
 func TestRunUp_InterruptedDrainRecordsNoRemoval(t *testing.T) {
+	allowSeveralVMs(t)
 	c := newLiveCluster(t)
 	c.planUp(t, worker0Address, worker1Address)
 	tfvars, err := os.ReadFile(c.app.Cfg.TerraformTFVars)

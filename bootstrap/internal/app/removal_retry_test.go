@@ -42,6 +42,7 @@ func (c *liveCluster) requireRetryPasses(t *testing.T) {
 }
 
 func TestRunUp_RetryAfterFailedEtcdRemoval(t *testing.T) {
+	allowSeveralVMs(t)
 	c := newLiveCluster(t)
 	c.planUp(t, cp2Address, worker1Address)
 	c.controlPlanes(t, 2)
@@ -57,6 +58,7 @@ func TestRunUp_RetryAfterFailedEtcdRemoval(t *testing.T) {
 }
 
 func TestRunUp_RetryAfterFailedApply(t *testing.T) {
+	allowSeveralVMs(t)
 	c := newLiveCluster(t)
 	c.planUp(t, cp2Address, worker1Address)
 	c.controlPlanes(t, 2)
@@ -73,6 +75,7 @@ func TestRunUp_RetryAfterFailedApply(t *testing.T) {
 }
 
 func TestRunUp_AfterReconcileRemovedTheNodes(t *testing.T) {
+	allowSeveralVMs(t)
 	c := newLiveCluster(t)
 	c.controlPlanes(t, 2)
 	// The run ends at the load balancer push, which this config cannot do.
@@ -199,6 +202,7 @@ func TestDeployNode_ForgetsAnEarlierRemovalOfTheVMID(t *testing.T) {
 }
 
 func TestRunUp_QuorumHoldsAcrossARetry(t *testing.T) {
+	allowSeveralVMs(t)
 	for _, keep := range []int{1, 0} {
 		t.Run(map[int]string{1: "3 to 1", 0: "3 to 0"}[keep], func(t *testing.T) {
 			c := newLiveCluster(t)

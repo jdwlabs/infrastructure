@@ -228,6 +228,7 @@ func (c *liveCluster) requireOnlyCordoned(t *testing.T, node string) {
 }
 
 func TestRunUp_StopsWithTheNodeOnlyDrained(t *testing.T) {
+	allowSeveralVMs(t)
 	for name, arrange := range map[string]func(*testing.T, *liveCluster) context.Context{
 		"cancelled during the drain": func(t *testing.T, c *liveCluster) context.Context {
 			c.withoutWorkers(t)

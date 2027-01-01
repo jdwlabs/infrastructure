@@ -218,12 +218,19 @@ func (app *App) deployInfra(ctx context.Context, tfDir string, skipPlan bool, be
 		`to do it on purpose, follow "Machines Terraform may not destroy" in terraform/README.md`); err != nil {
 		return false, err
 	}
+	if err := severalVMsGuard(planOutput); err != nil {
+		return false, err
+	}
 
 	var onConfirm func(context.Context) error
 	if beforeApply != nil {
 		if onConfirm, err = beforeApply(ctx, planOutput); err != nil {
 			return false, err
 		}
+	}
+	checkUpdated, err := app.checkUpdatedVM(ctx, tfDir, planOutput)
+	if err != nil {
+		return false, err
 	}
 
 	// Dry run exit
@@ -243,6 +250,11 @@ func (app *App) deployInfra(ctx context.Context, tfDir string, skipPlan bool, be
 
 	if onConfirm != nil {
 		if err := onConfirm(ctx); err != nil {
+			return false, err
+		}
+	}
+	if checkUpdated != nil {
+		if err := checkUpdated(ctx); err != nil {
 			return false, err
 		}
 	}

@@ -72,6 +72,7 @@ func TestRemoval_ComparesMembersWithEveryRecordedControlPlane(t *testing.T) {
 }
 
 func TestRemoval_ThreeToOneWithAnUnrecordedMemberIsRefused(t *testing.T) {
+	allowSeveralVMs(t)
 	c := newLiveCluster(t)
 	c.planUp(t, cp1Address, cp2Address)
 	c.controlPlanes(t, 1)
@@ -95,6 +96,7 @@ func (c *liveCluster) planReplace(t *testing.T, addresses ...string) {
 }
 
 func TestRunUp_ReplacingAControlPlaneIsChecked(t *testing.T) {
+	allowSeveralVMs(t)
 	for name, tt := range map[string]struct {
 		replaced []string
 		silent   []string
@@ -139,6 +141,7 @@ func TestRunUp_ReplacingTheDeadControlPlaneIsAllowed(t *testing.T) {
 }
 
 func TestRunInfraDeploy_ChecksDestroyedControlPlanes(t *testing.T) {
+	allowSeveralVMs(t)
 	for name, tt := range map[string]struct {
 		destroyed, silent []string
 		wantErr           string

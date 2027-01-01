@@ -40,6 +40,7 @@ func (f silencedAfterReset) GetEtcdStatus(ctx context.Context, ip net.IP) (talos
 // A worker leaves and a control plane is replaced: the replacement is asked about
 // again once the worker is gone.
 func TestRunUp_RechecksReplacementsAfterTheRemovals(t *testing.T) {
+	allowSeveralVMs(t)
 	c := newLiveCluster(t)
 	c.controlPlanes(t, 3)
 	c.planReplace(t, cp2Address, worker1Address)

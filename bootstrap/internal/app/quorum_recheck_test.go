@@ -30,6 +30,7 @@ func (f *losingMember) GetEtcdMembers(context.Context, net.IP) ([]talos.EtcdMemb
 }
 
 func TestRunUp_RechecksQuorumBeforeTheFirstRemoval(t *testing.T) {
+	allowSeveralVMs(t)
 	c := newLiveCluster(t)
 	c.controlPlanes(t, 2)
 	c.planUp(t, cp2Address, worker1Address)

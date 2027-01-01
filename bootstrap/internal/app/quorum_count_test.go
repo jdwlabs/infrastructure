@@ -72,6 +72,7 @@ func TestRemoval_ReplacingAMemberBesideANonMemberIsRefused(t *testing.T) {
 
 // Step 5 of the recovery route in the README.
 func TestRunUp_DeadControlPlanesAreRemovedAfterEtcdRecovery(t *testing.T) {
+	allowSeveralVMs(t)
 	c := newLiveCluster(t)
 	c.controlPlanes(t, 1)
 	c.planUp(t, cp1Address, cp2Address)

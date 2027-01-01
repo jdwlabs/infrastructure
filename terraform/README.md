@@ -327,6 +327,55 @@ Generated hostnames differ between servers, so afterwards look with
 `talosctl -n <a running control plane> etcd remove-member <id>`. Never remove one
 that `etcd status` of a running server reports.
 
+The old server's Kubernetes node stays listed, and a drained one stays cordoned,
+which the automatic clean-up leaves alone. Once the new node is listed, delete the
+old one with `kubectl delete node <old node>`.
+
+### One VM at a time
+
+`up` and `infra deploy` refuse a plan that updates, replaces or deletes more than
+one Talos VM, more than one load balancer VM, or a Talos VM together with a load
+balancer VM: Terraform works on several at once and may reboot each, and the load
+balancer is the way to the API.
+Creating several new VMs is allowed. No flag lifts this. Before an update of one
+VM they also check that the cluster can spare it.
+
+Change the tfvars for one VM only, run the command, and check the cluster before
+the next. A change that comes from the Terraform files or the provider reaches
+every VM at once and cannot be split that way. Run `terraform plan
+-var-file=<tfvars>` in the `terraform` directory, and go by what it says for each
+VM. **These steps have not been tried on a real cluster.** Nothing checks a plan
+applied by hand, so read it: a target also takes what it depends on.
+
+The health checks, before the first VM and after each one:
+
+- `kubectl get nodes`: every node Ready, none `SchedulingDisabled`.
+- `talosctl -n <every control plane> etcd status`: every member answers, with no
+  error.
+- `kubectl -n longhorn-system get volumes.longhorn.io`: none `degraded` or
+  `faulted`.
+
+**update in-place** (`~`), workers first, control planes last:
+
+1. `kubectl drain <node> --ignore-daemonsets --delete-emptydir-data`
+2. `terraform apply -var-file=<tfvars> -target='<address of that VM>'`
+3. Wait for the node to be Ready, then `kubectl uncordon <node>`.
+
+**replace** (`-/+`): the new VM is blank, so nothing becomes Ready by itself.
+For a worker follow "Replaced workers", which has its own steps by hand. For a
+control plane, first run the health checks and drain it, then
+`terraform apply -var-file=<tfvars> -target='<address of that VM>'`, then follow
+"Replaced control planes" to the end, old etcd member included.
+
+**destroy** (`-`): take that one node out of the tfvars and remove it as usual,
+with `talops up`. If the Terraform files destroy it
+without a change to the tfvars, stop and find out why.
+
+**A load balancer VM**: one instance per apply with
+`-target='proxmox_virtual_environment_vm.haproxy["<vm_name>"]'`, and check that
+the API and a website answer before the next. A replace is guarded, see
+"Machines Terraform may not destroy".
+
 ### Replaced workers
 
 A replaced worker takes its disks, and the Longhorn copies on them, with it. So
