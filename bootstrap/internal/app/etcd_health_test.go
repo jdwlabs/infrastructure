@@ -135,6 +135,7 @@ func TestRunUp_ReplacingTheDeadControlPlaneIsAllowed(t *testing.T) {
 	assert.Contains(t, out, "old etcd member 000000000000000c")
 	assert.Contains(t, out, "apply-config --insecure --file clusters/test/nodes/node-control-plane-202.yaml")
 	assert.Contains(t, out, "Remove only an old ID listed above")
+	assert.Contains(t, out, "Never remove an ID that `etcd status` of a running server reports")
 }
 
 func TestRunInfraDeploy_ChecksDestroyedControlPlanes(t *testing.T) {

@@ -392,7 +392,9 @@ func (app *App) printReplacedControlPlanes(deployed *types.ClusterState, replace
 	}
 	line("\nTalos removes an old member with the same hostname as the new server joins. Afterwards run " +
 		"`talosctl -n <a running control plane> etcd members`.\nRemove only an old ID listed above, if it is " +
-		"still there, and no other:\n  talosctl -n <a running control plane> etcd remove-member <id>")
+		"still there, and no other:\n  talosctl -n <a running control plane> etcd remove-member <id>\n" +
+		"Never remove an ID that `etcd status` of a running server reports. Until the plan is applied, the IDs " +
+		"above\nare those of the servers still running.")
 }
 
 // removeDepartingNodes drains, deregisters and resets the nodes in plan,
