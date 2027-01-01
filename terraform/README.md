@@ -258,6 +258,24 @@ The quorum check runs again after the question, before the first node is
 removed, and before and after the drain of each control plane. A refusal after
 the drain leaves that node cordoned.
 
+The check counts an etcd member only if that control plane itself answers, within
+10 seconds, that it has a leader and no errors. A listed but dead member does not
+count. While control planes are leaving or being replaced, every etcd member must
+match a control plane in the bootstrap record: remove a stale one with
+`talosctl -n <control-plane-ip> etcd remove-member <id>`, or correct the address
+in the record.
+
+It also covers a control plane the plan replaces, or that `talops infra deploy`
+destroys. Neither is drained or taken out of etcd, so its member stays behind and
+counts towards the majority until you remove it by hand. The plan must leave at
+least one recorded control plane alone, so the only control plane of a cluster
+cannot be replaced this way. `infra deploy` also refuses to delete a control
+plane VM the bootstrap record does not list, unless given
+`--destroy-unrecorded-vms`.
+
+Stopping a VM before a destroy gives up after a minute, or on Ctrl-C. The
+`qm stop` may then still be running on the Proxmox host.
+
 ### Which machine a removal acts on
 
 The record names a node by its address, and DHCP can hand that address to another
