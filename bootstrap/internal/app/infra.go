@@ -274,6 +274,7 @@ func (app *App) RunInfraDestroy(ctx context.Context, tfDir string, force, gracef
 	}
 	opts := recordedDestroy(deployed)
 	opts.force, opts.graceful = force, graceful
+	opts.again = "talops infra destroy"
 	destroyed, err := app.destroyInfra(ctx, tfDir, opts)
 	if destroyed && opts.clusterRecorded {
 		_, _ = fmt.Fprintln(app.Session.Console, "\nThe bootstrap record still describes the destroyed cluster. "+
@@ -318,6 +319,10 @@ type destroyOptions struct {
 	// drainedNodes is filled by beforeDestroy with the Kubernetes nodes it
 	// drained, for the recovery steps.
 	drainedNodes map[types.VMID]string
+	// again is the command that runs this destroy once more; drains says that
+	// it takes --skip-drain.
+	again  string
+	drains bool
 }
 
 // planEffects lists the resources a plan deletes, and any it changes that lie
@@ -607,10 +612,11 @@ func (app *App) destroyInfra(ctx context.Context, tfDir string, opts destroyOpti
 
 	// Nodes are drained and VMs stopped from here, so a failure needs more than
 	// its error.
+	progress := destroyProgress{vms: vms, drained: opts.drainedNodes}
 	defer func() {
 		// An identity refusal comes before the first drain, so there is nothing to undo.
 		if err != nil && !errors.Is(err, errIdentity) {
-			app.printDestroyRecovery(vms, opts.beforeDestroy != nil, opts.drainedNodes)
+			app.printDestroyRecovery(progress, opts)
 		}
 	}()
 
@@ -622,7 +628,7 @@ func (app *App) destroyInfra(ctx context.Context, tfDir string, opts destroyOpti
 
 	// Graceful VM shutdown
 	if opts.graceful && !force {
-		app.shutdownVMs(ctx, runner, opts.targets)
+		progress.poweredOff = app.shutdownVMs(ctx, runner, opts.targets)
 	}
 
 	if err := ctx.Err(); err != nil {
@@ -641,6 +647,7 @@ func (app *App) destroyInfra(ctx context.Context, tfDir string, opts destroyOpti
 	if !fileExists(planFile) {
 		return false, fmt.Errorf("the confirmed destroy plan is gone, nothing destroyed")
 	}
+	progress.applying = true
 	if err := runner.Apply(ctx, planFile, applyArgs...); err != nil {
 		return false, err
 	}
@@ -851,33 +858,34 @@ func vmsToStop(stateOutput *terraform.StateOutput, targets []string) []stateVM {
 	return vms
 }
 
-func (app *App) shutdownVMs(ctx context.Context, runner *terraform.Runner, targets []string) {
+// shutdownVMs reports whether it told any VM to stop.
+func (app *App) shutdownVMs(ctx context.Context, runner *terraform.Runner, targets []string) (stopped bool) {
 	cfg := app.Cfg
 	stateMgr := state.NewManager(cfg, app.Logger)
 	if err := stateMgr.ResolveTFVarsPath(); err != nil {
 		app.Logger.Warn("graceful shutdown: could not resolve tfvars path", zap.Error(err))
-		return
+		return stopped
 	}
 	if err := stateMgr.LoadTerraformExtras(ctx); err != nil {
 		app.Logger.Warn("graceful shutdown: could not load terraform extras", zap.Error(err))
-		return
+		return stopped
 	}
 
 	if cfg.ProxmoxSSHHost == "" || len(cfg.ProxmoxNodeIPs) == 0 {
 		app.Logger.Warn("cannot perform graceful shutdown: Proxmox host not configured")
-		return
+		return stopped
 	}
 
 	stateOutput, err := runner.ShowStateJSON(ctx)
 	if err != nil {
 		app.Logger.Warn("could not read state for VM shutdown", zap.Error(err))
-		return
+		return stopped
 	}
 
 	vms := vmsToStop(stateOutput, targets)
 	if len(vms) == 0 {
 		app.Logger.Debug("no VM resources found in state, skipping graceful shutdown")
-		return
+		return stopped
 	}
 
 	app.Logger.Info("stopping VMs gracefully", zap.Int("count", len(vms)))
@@ -889,14 +897,14 @@ func (app *App) shutdownVMs(ctx context.Context, runner *terraform.Runner, targe
 	if cfg.ProxmoxSSHKeyPath != "" {
 		if err := scanner.SetPrivateKey(cfg.ProxmoxSSHKeyPath); err != nil {
 			app.Logger.Warn("failed to set SSH key for VM shutdown", zap.Error(err))
-			return
+			return stopped
 		}
 	}
 
 	for i, vm := range vms {
 		if ctx.Err() != nil {
 			app.Logger.Warn("cancelled, leaving the remaining VMs running", zap.Int("not_stopped", len(vms)-i))
-			return
+			return stopped
 		}
 		nodeIP, ok := cfg.ProxmoxNodeIPs[vm.node]
 		if !ok {
@@ -907,6 +915,7 @@ func (app *App) shutdownVMs(ctx context.Context, runner *terraform.Runner, targe
 		}
 
 		app.Logger.Info("stopping VM", zap.Int("vmid", vm.id), zap.String("node", vm.node))
+		stopped = true
 		if err := scanner.StopVM(ctx, vm.id, nodeIP); err != nil {
 			app.Logger.Warn("failed to stop VM", zap.Int("vmid", vm.id), zap.Error(err))
 		}
@@ -915,9 +924,10 @@ func (app *App) shutdownVMs(ctx context.Context, runner *terraform.Runner, targe
 	app.Logger.Info("waiting for VMs to stop")
 	select {
 	case <-ctx.Done():
-		return
+		return stopped
 	case <-time.After(10 * time.Second):
 	}
+	return stopped
 }
 
 func (app *App) deployModeLabel() string {

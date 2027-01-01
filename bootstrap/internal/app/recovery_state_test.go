@@ -83,3 +83,52 @@ func TestRunUp_FailedResetIsNotReportedAsReset(t *testing.T) {
 	assert.NotContains(t, out, "Already reset")
 	assert.Contains(t, out, "qm stop 301")
 }
+
+// A failed drain powers nothing off, and the steps must not say otherwise.
+func TestRunDown_FailedDrainSaysOnlyWhatHappened(t *testing.T) {
+	c := newLiveCluster(t)
+	c.failDrains(t)
+
+	require.Error(t, c.app.RunDown(context.Background(), false, false))
+
+	out := c.console.String()
+	assert.Contains(t, out, "No VM was powered off or destroyed.")
+	assert.Contains(t, out, "uncordon worker-0")
+	assert.Contains(t, out, "run it again:\n  talops down\n")
+	assert.NotContains(t, out, "qm start")
+	assert.NotContains(t, out, "Terraform may have destroyed")
+	assert.NotContains(t, out, "--clear-record")
+}
+
+func TestRunDown_RefusalAfterTheQuestionWithNothingDoneSaysNothing(t *testing.T) {
+	c := newLiveCluster(t)
+	c.app.proxmox = &fakeProxmox{err: errors.New("ssh refused")}
+
+	require.Error(t, c.app.RunDown(context.Background(), false, false))
+
+	assert.NotContains(t, c.console.String(), "HOW TO RECOVER")
+}
+
+func TestRunInfraDestroy_RecoveryNamesItsOwnCommand(t *testing.T) {
+	c := newLiveCluster(t)
+	c.set(t, "apply-fails", "")
+
+	require.Error(t, c.app.RunInfraDestroy(context.Background(), c.app.Cfg.TerraformDir, false, false))
+
+	out := c.console.String()
+	assert.Contains(t, out, "To finish the destroy instead (a destroyed VM cannot be started again):\n  talops infra destroy\n")
+	assert.NotContains(t, out, "--skip-drain")
+}
+
+func TestDestroyRecovery_AfterThePowerOff(t *testing.T) {
+	c := newLiveCluster(t)
+
+	c.app.printDestroyRecovery(destroyProgress{vms: []stateVM{{id: 300, node: "pve1"}}, poweredOff: true},
+		destroyOptions{again: "talops down", drains: true, allowUnrecorded: true})
+
+	out := c.console.String()
+	assert.Contains(t, out, "Nothing was destroyed")
+	assert.Contains(t, out, "qm start 300")
+	assert.Contains(t, out, "talops down --destroy-unrecorded-vms --skip-drain")
+	assert.NotContains(t, out, "--clear-record")
+}

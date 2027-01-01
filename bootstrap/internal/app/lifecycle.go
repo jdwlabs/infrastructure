@@ -729,6 +729,7 @@ func (app *App) RunDown(ctx context.Context, skipDrain, force bool) error {
 	opts := recordedDestroy(deployed)
 	opts.force = force
 	opts.graceful = true
+	opts.again, opts.drains = "talops down", true
 	opts.targets = talosNodeTargets
 	opts.loss = loss
 	opts.allowUnrecorded = app.Cfg.DestroyUnrecordedVMs
