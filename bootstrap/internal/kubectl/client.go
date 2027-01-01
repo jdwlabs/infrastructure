@@ -87,38 +87,74 @@ func stdoutOutput(ac *logging.AuditedCmd, cmd *exec.Cmd) ([]byte, error) {
 	return cmd.Output()
 }
 
-// ErrNodeNotFound means the cluster listed its nodes and none has the address.
-var ErrNodeNotFound = errors.New("not found in Kubernetes")
+// ErrNodeGone means that the cluster listed its nodes and all of them are
+// accounted for, so the one asked for is no longer part of it.
+var ErrNodeGone = errors.New("no longer in Kubernetes")
 
 // GetNodeNameByIP finds the Kubernetes node name for a given IP address
 func (c *Client) GetNodeNameByIP(ctx context.Context, ip net.IP) (string, error) {
+	nodes, err := c.listNodes(ctx)
+	if err != nil {
+		return "", err
+	}
+	for _, node := range nodes {
+		if node.address == ip.String() {
+			return node.name, nil
+		}
+	}
+	return "", fmt.Errorf("node with IP %s not found", ip)
+}
+
+// NodeToDrain is GetNodeNameByIP for a node that may have been deleted already.
+// It answers ErrNodeGone only if every listed node has one of the recorded
+// addresses: one with another address may be this node, still running under an
+// address the record does not know.
+func (c *Client) NodeToDrain(ctx context.Context, ip net.IP, recorded []net.IP) (string, error) {
+	nodes, err := c.listNodes(ctx)
+	if err != nil {
+		return "", err
+	}
+	known := make(map[string]bool, len(recorded))
+	for _, address := range recorded {
+		known[address.String()] = true
+	}
+	unknown := ""
+	for _, node := range nodes {
+		if node.address == ip.String() {
+			return node.name, nil
+		}
+		if !known[node.address] && unknown == "" {
+			unknown = fmt.Sprintf("%s (%s)", node.name, node.address)
+		}
+	}
+	switch {
+	case len(nodes) == 0:
+		return "", fmt.Errorf("node with IP %s not found: kubectl listed no nodes at all", ip)
+	case unknown != "":
+		return "", fmt.Errorf("node with IP %s not found, but node %s has an address that is not in the record and may be it", ip, unknown)
+	}
+	return "", fmt.Errorf("node with IP %s is %w", ip, ErrNodeGone)
+}
+
+type listedNode struct{ name, address string }
+
+func (c *Client) listNodes(ctx context.Context) ([]listedNode, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	cmdArgs := []string{"get", "nodes", "-o", "wide", "--no-headers"}
 	ac, cmd := c.auditedCommand(ctx, cmdArgs...)
 	output, err := combinedOutput(ac, cmd)
 	if err != nil {
-		return "", fmt.Errorf("%s: %w, output: %s", c.cmdString(cmdArgs...), err, string(output))
+		return nil, fmt.Errorf("%s: %w, output: %s", c.cmdString(cmdArgs...), err, string(output))
 	}
 
-	ipStr := ip.String()
-	listed := 0
+	var nodes []listedNode
 	for _, line := range strings.Split(string(output), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) <= 6 {
-			continue
+		if fields := strings.Fields(line); len(fields) > 6 {
+			nodes = append(nodes, listedNode{name: fields[0], address: fields[5]})
 		}
-		if fields[5] == ipStr {
-			return fields[0], nil
-		}
-		listed++
 	}
-
-	// A list with no node in it says nothing about this one.
-	if listed == 0 {
-		return "", fmt.Errorf("node with IP %s not found: kubectl listed no nodes at all", ipStr)
-	}
-	return "", fmt.Errorf("node with IP %s %w", ipStr, ErrNodeNotFound)
+	return nodes, nil
 }
 
 // DrainNode cordons and drains a Kubernetes node

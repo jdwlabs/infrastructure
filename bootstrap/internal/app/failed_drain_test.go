@@ -62,22 +62,28 @@ func TestRunDown_AllowFailedDrainDestroysAnyway(t *testing.T) {
 	assert.NotEqual(t, -1, firstCall(c.calls(t), "terraform apply"))
 }
 
-// kubernetesWithout lists the cluster with one node's line missing.
-func (c *liveCluster) kubernetesWithout(t *testing.T, node string) {
+// kubernetesLists makes the cluster list these nodes, as name and address. The
+// record of a live cluster holds cp-0, worker-0 and worker-1.
+func (c *liveCluster) kubernetesLists(t *testing.T, nodes ...[2]string) {
 	t.Helper()
-	var kept []string
-	for _, line := range strings.Split(fakeKubectl, "\n") {
-		if !strings.Contains(line, `echo "`+node+" ") {
-			kept = append(kept, line)
-		}
+	var list strings.Builder
+	for _, node := range nodes {
+		list.WriteString("\techo \"" + node[0] + " Ready <none> 1d v1.36.0 " + node[1] + " <none> Talos\"\n")
 	}
-	require.NoError(t, os.WriteFile(filepath.Join(c.bin, "kubectl"), []byte(strings.Join(kept, "\n")), 0755))
+	script := "#!/bin/sh\necho \"kubectl $*\" >> \"$(dirname \"$0\")/calls\"\ncase \"$*\" in\n*\"get nodes\"*)\n" +
+		list.String() + "\t;;\nesac\n"
+	require.NoError(t, os.WriteFile(filepath.Join(c.bin, "kubectl"), []byte(script), 0755))
 }
+
+var (
+	listedControlPlane = [2]string{"cp-0", "127.0.0.10"}
+	listedWorker       = [2]string{"worker-0", "127.0.0.20"}
+)
 
 // A run that stopped between deleting a node and recording it is rerun.
 func TestRunUp_NodeAlreadyGoneFromKubernetesIsRemoved(t *testing.T) {
 	c := newLiveCluster(t)
-	c.kubernetesWithout(t, "worker-1")
+	c.kubernetesLists(t, listedControlPlane, listedWorker)
 	c.planUp(t, worker1Address)
 
 	// The reconcile that follows the apply needs a fuller configuration.
@@ -91,11 +97,33 @@ func TestRunUp_NodeAlreadyGoneFromKubernetesIsRemoved(t *testing.T) {
 
 func TestRunDown_NodeAlreadyGoneFromKubernetesIsDestroyed(t *testing.T) {
 	c := newLiveCluster(t)
-	c.kubernetesWithout(t, "worker-1")
+	c.kubernetesLists(t, listedControlPlane, listedWorker)
 
 	require.NoError(t, c.app.RunDown(context.Background(), false, false))
 
 	assert.NotEqual(t, -1, firstCall(c.calls(t), "terraform apply"))
+}
+
+// The node may be running under an address the record does not know.
+func TestRemoval_NodeUnderAnUnrecordedAddressStops(t *testing.T) {
+	for name, run := range map[string]func(*liveCluster) error{
+		"up": func(c *liveCluster) error {
+			c.planUp(t, worker1Address)
+			return c.app.RunUp(context.Background(), false)
+		},
+		"down": func(c *liveCluster) error { return c.app.RunDown(context.Background(), false, false) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newLiveCluster(t)
+			c.kubernetesLists(t, listedControlPlane, listedWorker, [2]string{"worker-1", "127.0.0.99"})
+
+			require.ErrorContains(t, run(c), "--allow-failed-drain")
+
+			calls := c.calls(t)
+			assert.Equal(t, -1, firstCall(calls, "talos reset"))
+			assert.Equal(t, -1, firstCall(calls, "terraform apply"))
+		})
+	}
 }
 
 func TestRunUp_FailedNodeLookupStops(t *testing.T) {
