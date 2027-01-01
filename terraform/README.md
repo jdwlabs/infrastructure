@@ -273,6 +273,29 @@ cannot be replaced this way. `infra deploy` also refuses to delete a control
 plane VM the bootstrap record does not list, unless given
 `--destroy-unrecorded-vms`.
 
+A replaced control plane that is no etcd member does not count, and destroying
+one is not held up: it cannot cost quorum.
+
+### Lost etcd quorum
+
+With most control planes dead, etcd has no leader and `talops` refuses every
+removal and replacement; no flag overrides that. Recover etcd to one member on a
+surviving control plane with Talos's disaster recovery, then let `talops` replace
+the dead ones. `<survivor>` is that server's address.
+
+1. Take a snapshot: `talosctl -n <survivor> etcd snapshot db.snapshot`. Without
+   quorum this can fail; copy the database instead, and add
+   `--recover-skip-hash-check` in step 4:
+   `talosctl -n <survivor> cp /var/lib/etcd/member/snap/db .`
+2. Power off the dead control planes, so none returns with old etcd data.
+3. Wipe the survivor's etcd data, which wipes all of its `/var`:
+   `talosctl -n <survivor> reset --graceful=false --reboot --system-labels-to-wipe=EPHEMERAL`
+4. Recover: `talosctl -n <survivor> bootstrap --recover-from=./db.snapshot`
+5. Take the dead control planes out of the tfvars and run
+   `talops up --allow-failed-drain`, as a dead node cannot be drained. They are
+   no etcd members any more, so this removes them and destroys their VMs.
+6. Put them back and run `talops up`, which creates and configures them.
+
 Stopping a VM before a destroy gives up after a minute, or on Ctrl-C. The
 `qm stop` may then still be running on the Proxmox host.
 
