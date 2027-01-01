@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"slices"
 	"sort"
 	"time"
 
@@ -226,6 +227,8 @@ func (app *App) RunReconcile(ctx context.Context) error {
 		return fmt.Errorf("build plan: %w", err)
 	}
 
+	app.keepNodes(plan)
+
 	app.DisplayPlan(plan)
 
 	if cfg.PlanMode {
@@ -289,6 +292,21 @@ func (app *App) RunReconcile(ctx context.Context) error {
 		app.Session.AuditLog.WriteEntry("RECONCILE-END", fmt.Sprintf("cluster=%s status=success", cfg.ClusterName))
 	}
 	return nil
+}
+
+// keepNodes takes the nodes whose VMs `up` was told to keep out of the plan,
+// along with the re-adding of one that was only changing role.
+func (app *App) keepNodes(plan *types.ReconcilePlan) {
+	for _, departing := range slices.Concat(plan.RemoveControlPlanes, plan.RemoveWorkers) {
+		if !app.keptVMs[departing] {
+			continue
+		}
+		kept := func(vmid types.VMID) bool { return vmid == departing }
+		plan.RemoveControlPlanes = slices.DeleteFunc(plan.RemoveControlPlanes, kept)
+		plan.RemoveWorkers = slices.DeleteFunc(plan.RemoveWorkers, kept)
+		plan.AddControlPlanes = slices.DeleteFunc(plan.AddControlPlanes, kept)
+		plan.AddWorkers = slices.DeleteFunc(plan.AddWorkers, kept)
+	}
 }
 
 // configRegenReason decides whether a node's on-disk YAML must be regenerated
