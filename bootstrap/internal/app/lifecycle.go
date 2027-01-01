@@ -131,6 +131,7 @@ func (app *App) planDepartingNodes(ctx context.Context, infraPlan *terraform.Pla
 
 	k8sClient := kubectl.NewClient(app.Logger)
 	k8sClient.SetContext(cfg.ClusterName)
+	k8sClient.DrainTimeout = cfg.DrainTimeout
 	if app.Session != nil && app.Session.AuditLog != nil {
 		k8sClient.SetAuditLogger(app.Session.AuditLog)
 	}
@@ -384,8 +385,9 @@ func (app *App) removeNodeFromCluster(
 	}
 	if drainErr != nil {
 		if !app.Cfg.AllowFailedDrain {
-			return fmt.Errorf("drain VMID %d: %w; the node is not removed and may be left cordoned. "+
-				"To remove it undrained, pass --allow-failed-drain", vmid, drainErr)
+			return fmt.Errorf("drain VMID %d: %w; the node is not removed and may be left cordoned. Run the command "+
+				"again first, as pods may only need longer, or raise --drain-timeout. To remove it undrained, "+
+				"pass --allow-failed-drain", vmid, drainErr)
 		}
 		app.Logger.Warn("removing an undrained node", zap.Int("vmid", int(vmid)), zap.Error(drainErr))
 	}
@@ -574,8 +576,8 @@ func (app *App) RunDown(ctx context.Context, skipDrain, force bool) error {
 				return nil
 			}
 			if !app.Cfg.AllowFailedDrain {
-				return fmt.Errorf("%w; nothing was destroyed, but nodes may be left cordoned. "+
-					"To destroy anyway, pass --allow-failed-drain", err)
+				return fmt.Errorf("%w; nothing was destroyed, but nodes may be left cordoned. Run the command again "+
+					"first, or raise --drain-timeout. To destroy anyway, pass --allow-failed-drain", err)
 			}
 			app.Logger.Warn("drain failed; continuing with destroy", zap.Error(err))
 			return nil
@@ -726,6 +728,7 @@ func (app *App) drainAllNodes(ctx context.Context) error {
 
 	k8sClient := kubectl.NewClient(app.Logger)
 	k8sClient.SetContext(app.Cfg.ClusterName)
+	k8sClient.DrainTimeout = app.Cfg.DrainTimeout
 	if app.Session != nil && app.Session.AuditLog != nil {
 		k8sClient.SetAuditLogger(app.Session.AuditLog)
 	}

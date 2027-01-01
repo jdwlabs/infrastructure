@@ -22,6 +22,9 @@ type Client struct {
 	kubeconfig string // explicit kubeconfig path (empty = use default)
 	audit      *logging.AuditLogger
 	context    string // explicit context name (empty = use default)
+
+	// DrainTimeout limits a drain. Zero means DefaultDrainTimeout.
+	DrainTimeout time.Duration
 }
 
 // NewClient creates a new kubectl client
@@ -157,6 +160,9 @@ func (c *Client) listNodes(ctx context.Context) ([]listedNode, error) {
 	return nodes, nil
 }
 
+// DefaultDrainTimeout is how long a drain waits for pods to leave.
+const DefaultDrainTimeout = 5 * time.Minute
+
 // DrainNode cordons and drains a Kubernetes node
 func (c *Client) DrainNode(ctx context.Context, nodeName string) error {
 	c.logger.Info("cordoning node", zap.String("node", nodeName))
@@ -169,13 +175,18 @@ func (c *Client) DrainNode(ctx context.Context, nodeName string) error {
 
 	c.logger.Info("draining node", zap.String("node", nodeName))
 
-	drainCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	timeout := c.DrainTimeout
+	if timeout <= 0 {
+		timeout = DefaultDrainTimeout
+	}
+	// kubectl reports its own timeout, which says more than being killed.
+	drainCtx, cancel := context.WithTimeout(ctx, timeout+30*time.Second)
 	defer cancel()
 
 	drainArgs := []string{"drain", nodeName,
 		"--ignore-daemonsets",
 		"--delete-emptydir-data",
-		"--timeout=30s",
+		"--timeout=" + timeout.String(),
 	}
 	ac, cmd = c.auditedCommand(drainCtx, drainArgs...)
 	if output, err := combinedOutput(ac, cmd); err != nil {
