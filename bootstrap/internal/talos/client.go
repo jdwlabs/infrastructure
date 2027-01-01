@@ -3,6 +3,7 @@ package talos
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -474,6 +475,51 @@ func (c *Client) GetEtcdMembers(ctx context.Context, ip net.IP) ([]EtcdMember, e
 	}
 
 	return members, nil
+}
+
+// EtcdStatus is what a control plane reports about its own etcd member.
+type EtcdStatus struct {
+	MemberID uint64
+	Leader   uint64
+	Learner  bool
+	Errors   []string
+}
+
+// Healthy returns why the member cannot be counted towards quorum, or nil.
+func (s EtcdStatus) Healthy() error {
+	switch {
+	case s.Learner:
+		return errors.New("it is a learner, which does not vote")
+	case s.Leader == 0:
+		return errors.New("it sees no etcd leader")
+	case len(s.Errors) > 0:
+		return fmt.Errorf("it reports: %s", strings.Join(s.Errors, "; "))
+	}
+	return nil
+}
+
+// GetEtcdStatus asks the node at ip about its own etcd member.
+func (c *Client) GetEtcdStatus(ctx context.Context, ip net.IP) (EtcdStatus, error) {
+	tc, err := c.getClient(ctx, ip, false)
+	if err != nil {
+		return EtcdStatus{}, fmt.Errorf("failed to create talos client: %w", err)
+	}
+	defer func() { _ = tc.Close() }()
+
+	resp, err := tc.EtcdStatus(ctx)
+	if err != nil {
+		return EtcdStatus{}, fmt.Errorf("failed to get etcd status: %w", err)
+	}
+	if len(resp.Messages) == 0 || resp.Messages[0].MemberStatus == nil {
+		return EtcdStatus{}, errors.New("no etcd status response")
+	}
+	status := resp.Messages[0].MemberStatus
+	return EtcdStatus{
+		MemberID: status.MemberId,
+		Leader:   status.Leader,
+		Learner:  status.IsLearner,
+		Errors:   status.Errors,
+	}, nil
 }
 
 // WaitForEtcdMembers polls until etcd reports at least expectedCount members or the
