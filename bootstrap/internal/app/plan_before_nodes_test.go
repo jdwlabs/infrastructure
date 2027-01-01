@@ -83,8 +83,15 @@ const fakeKubectl = `#!/bin/sh
 here=$(dirname "$0")
 echo "kubectl $*" >> "$here/calls"
 case "$*" in
+*kube-apiserver*)
+	if [ -f "$here/apiservers" ]; then cat "$here/apiservers"; exit; fi
+	echo "kube-apiserver-cp-0 registry.k8s.io/kube-apiserver:v1.36.0"
+	;;
 *bootID*)
 	for n in cp-0 cp-1 cp-2 cp-3 cp-4 worker-0 worker-1; do echo "$n $(cat "$here/boot-$n" 2>/dev/null || echo first)"; done
+	;;
+*volumes.longhorn.io*)
+	if [ -f "$here/volumes" ]; then cat "$here/volumes"; fi
 	;;
 *systemUUID*)
 	for n in cp-0 cp-1 cp-2 cp-3 cp-4 worker-0 worker-1; do echo "$n uuid-$n"; done
@@ -135,6 +142,8 @@ type fakeTalos struct {
 	unready func(address string) bool
 	// alarms is what etcd reports at an address.
 	alarms map[string]string
+	// bootstrapErr fails starting etcd, and etcdWaitErr the wait for it.
+	bootstrapErr, etcdWaitErr error
 	// applyErr fails every config sent to a running node.
 	applyErr error
 	// afterDryRun runs once a node has been asked what a config takes.
@@ -266,12 +275,12 @@ func (f *fakeTalos) ApplyConfig(_ context.Context, ip net.IP, _ string, _ bool) 
 	return nil
 }
 
-func (f *fakeTalos) DryRunConfig(_ context.Context, ip net.IP, _ string) (bool, error) {
+func (f *fakeTalos) DryRunConfig(_ context.Context, ip net.IP, _ string) (bool, string, error) {
 	f.record("talos dry-run " + ip.String())
 	if f.afterDryRun != nil {
 		f.afterDryRun()
 	}
-	return slices.Contains(f.reboots, ip.String()), nil
+	return slices.Contains(f.reboots, ip.String()), "+  changed at " + ip.String(), nil
 }
 
 func (f *fakeTalos) ApplyRunningConfig(_ context.Context, ip net.IP, _ string, reboot bool) error {
@@ -288,6 +297,15 @@ func (f *fakeTalos) MachineReady(_ context.Context, ip net.IP) error {
 		return errors.New("not ready")
 	}
 	return nil
+}
+
+func (f *fakeTalos) BootstrapEtcd(_ context.Context, ip net.IP) error {
+	f.record("talos bootstrap " + ip.String())
+	return f.bootstrapErr
+}
+
+func (f *fakeTalos) WaitForEtcdHealthy(context.Context, net.IP, time.Duration) error {
+	return f.etcdWaitErr
 }
 
 // errApplied stops a run once the stand-in has taken a config.
@@ -424,12 +442,14 @@ talos_worker_configuration = [
 		talos: talosAPI,
 		app: &App{
 			Cfg: &types.Config{
-				ClusterName:     "test",
-				TerraformDir:    tfDir,
-				TerraformTFVars: tfvars,
-				SecretsDir:      secretsDir,
-				AutoApprove:     true,
-				NoColor:         true,
+				ClusterName: "test",
+				// What the stand-in nodes run.
+				KubernetesVersion: "v1.36.0",
+				TerraformDir:      tfDir,
+				TerraformTFVars:   tfvars,
+				SecretsDir:        secretsDir,
+				AutoApprove:       true,
+				NoColor:           true,
 			},
 			removalTalos: talosAPI,
 			proxmox:      &fakeProxmox{},
@@ -878,6 +898,7 @@ func (c *liveCluster) requireNothingRemoved(t *testing.T) {
 }
 
 func TestRunUp_FailedRemovalCheckStopsBeforeTheQuestion(t *testing.T) {
+	allowSeveralVMs(t)
 	tests := []struct {
 		name    string
 		arrange func(t *testing.T, c *liveCluster)
@@ -933,6 +954,7 @@ func TestRunUp_FailedRemovalCheckStopsBeforeTheQuestion(t *testing.T) {
 }
 
 func TestRunUp_FailedEtcdRemovalStopsBeforeApply(t *testing.T) {
+	allowSeveralVMs(t)
 	for name, arrange := range map[string]func(*fakeTalos){
 		"member lookup": func(f *fakeTalos) { f.memberErr = errors.New("etcd is unreachable") },
 		"removal":       func(f *fakeTalos) { f.removeMemberErr = errors.New("etcd is unreachable") },
@@ -959,6 +981,7 @@ func TestRunUp_FailedEtcdRemovalStopsBeforeApply(t *testing.T) {
 }
 
 func TestRunUp_NamesPlanAddressesAndDepartingNodesBeforeAsking(t *testing.T) {
+	allowSeveralVMs(t)
 	c := newLiveCluster(t)
 	c.planUp(t, cp2Address, worker1Address)
 	c.controlPlanes(t, 2)
@@ -1274,6 +1297,7 @@ func TestRunUp_TFVarsEditedDuringTheQuestionRemovesNothingMore(t *testing.T) {
 }
 
 func TestRunUp_ControlPlaneRemovalKeepsQuorum(t *testing.T) {
+	allowSeveralVMs(t)
 	for keep, allowed := range map[int]bool{2: true, 1: false, 0: false} {
 		t.Run(fmt.Sprintf("3 to %d", keep), func(t *testing.T) {
 			c := newLiveCluster(t)
@@ -1321,6 +1345,7 @@ func TestRemoveNodeFromCluster_NoEndpointIsAnError(t *testing.T) {
 }
 
 func TestRunUp_DeletingAnUnrecordedVMIsRefused(t *testing.T) {
+	allowSeveralVMs(t)
 	for name, arrange := range unrecorded {
 		for _, autoApprove := range []bool{false, true} {
 			t.Run(name+map[bool]string{false: "", true: " auto-approve"}[autoApprove], func(t *testing.T) {
@@ -1419,6 +1444,7 @@ func (c *liveCluster) cancelDuring(t *testing.T, call string) context.Context {
 }
 
 func TestRunUp_InterruptedDrainRecordsNoRemoval(t *testing.T) {
+	allowSeveralVMs(t)
 	c := newLiveCluster(t)
 	c.planUp(t, worker0Address, worker1Address)
 	tfvars, err := os.ReadFile(c.app.Cfg.TerraformTFVars)

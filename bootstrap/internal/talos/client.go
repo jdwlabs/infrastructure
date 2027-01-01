@@ -127,19 +127,20 @@ func (c *Client) ApplyConfig(ctx context.Context, ip net.IP, configPath string, 
 	return nil
 }
 
-// DryRunConfig asks a running node what applying the config would take. It
-// changes nothing there.
-func (c *Client) DryRunConfig(ctx context.Context, ip net.IP, configPath string) (reboot bool, err error) {
+// DryRunConfig asks a running node what applying the config would take and what
+// it would change, with secrets taken out. It changes nothing there.
+func (c *Client) DryRunConfig(ctx context.Context, ip net.IP, configPath string) (reboot bool, diff string, err error) {
 	resp, err := c.applyConfiguration(ctx, ip, configPath, machine.ApplyConfigurationRequest_AUTO, true)
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	if len(resp.Messages) == 0 {
-		return false, errors.New("no answer to the dry run")
+		return false, "", errors.New("no answer to the dry run")
 	}
 	// Deprecated as something to ask for, but releases that still reboot for some
 	// changes answer with it.
-	return resp.Messages[0].Mode == machine.ApplyConfigurationRequest_REBOOT, nil //nolint:staticcheck
+	reboot = resp.Messages[0].Mode == machine.ApplyConfigurationRequest_REBOOT //nolint:staticcheck
+	return reboot, redactedDiff(resp.Messages[0].ModeDetails), nil
 }
 
 // ApplyRunningConfig applies a config to a running node. Without reboot the node
@@ -335,6 +336,9 @@ func (c *Client) checkReadyByIP(ctx context.Context, ip net.IP, role types.Role)
 	return c.checkReady(ctx, tc, role)
 }
 
+// ErrEtcdStarted means etcd refused to be started because it already was.
+var ErrEtcdStarted = errors.New("etcd was already started")
+
 func (c *Client) BootstrapEtcd(ctx context.Context, ip net.IP) error {
 	tc, err := c.getClient(ctx, ip, false)
 	if err != nil {
@@ -345,8 +349,7 @@ func (c *Client) BootstrapEtcd(ctx context.Context, ip net.IP) error {
 	if err := tc.Bootstrap(ctx, &machine.BootstrapRequest{}); err != nil {
 		talosErr := ParseTalosError(err)
 		if talosErr != nil && talosErr.Code == ErrAlreadyBootstrapped {
-			// Already bootstrapped is success
-			return nil
+			return fmt.Errorf("%w: %w", ErrEtcdStarted, err)
 		}
 		return fmt.Errorf("failed to bootstrap etcd: %w", err)
 	}

@@ -7,6 +7,7 @@ import (
 
 	"github.com/jdwlabs/infrastructure/bootstrap/internal/talos"
 	"github.com/jdwlabs/infrastructure/bootstrap/internal/types"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -70,24 +71,35 @@ func TestRemoval_ReplacingAMemberBesideANonMemberIsRefused(t *testing.T) {
 	require.ErrorContains(t, err, "would violate etcd quorum")
 }
 
-// Step 5 of the recovery route in the README.
-func TestRunUp_DeadControlPlanesAreRemovedAfterEtcdRecovery(t *testing.T) {
+// The removals of the recovery route in the README, after etcd is recovered on
+// one survivor: one control plane per run, while the other is still off and
+// listed.
+func TestReconcile_RemovesDeadControlPlanesOneRunAtATimeAfterEtcdRecovery(t *testing.T) {
 	c := newLiveCluster(t)
-	c.controlPlanes(t, 1)
-	c.planUp(t, cp1Address, cp2Address)
+	c.reconcilable(t)
+	c.app.Cfg.PlanMode = false
+	c.app.Cfg.AllowFailedDrain = true
+	c.controlPlanes(t, 3)
+	c.recordsCurrentConfigs(t)
+	c.failDrains(t)
 	c.talos.members = etcdMembers("127.0.0.10")
 	c.talos.silent = []string{"127.0.0.11", "127.0.0.12"}
 	c.talos.machines = map[string]string{"127.0.0.11": "", "127.0.0.12": ""}
-	c.app.Cfg.AllowFailedDrain = true
-	c.failDrains(t)
 
-	// The reconcile that follows the apply needs a fuller configuration.
-	require.ErrorContains(t, c.app.RunUp(context.Background(), false), "configuration incomplete")
+	for run, left := range [][]types.VMID{{200, 201}, {200}} {
+		c.controlPlanesWanted(t, len(left))
 
-	calls := c.calls(t)
-	require.NotEqual(t, -1, firstCall(calls, "terraform apply"))
-	require.Equal(t, -1, firstCall(calls, "talos remove-etcd-member"))
-	require.Equal(t, -1, firstCall(calls, "talos reset"))
+		// The load balancer push, which has no stand-in, ends the run.
+		require.ErrorContains(t, c.app.RunReconcile(context.Background()), "HAProxy update failed")
+
+		var recorded []types.VMID
+		for _, cp := range c.deployed(t).ControlPlanes {
+			recorded = append(recorded, cp.VMID)
+		}
+		require.ElementsMatch(t, left, recorded, "run %d", run+1)
+	}
+	assert.Equal(t, -1, firstCall(c.calls(t), "talos apply"))
+	assert.Equal(t, -1, firstCall(c.calls(t), "terraform"))
 }
 
 func TestRemoval_LostQuorumNamesTheRecoveryRoute(t *testing.T) {

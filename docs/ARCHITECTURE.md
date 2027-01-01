@@ -663,6 +663,10 @@ its VM again, ready in Talos and Kubernetes, and healthy in etcd and Longhorn
 A worker that stays in the tfvars but whose VM the plan replaces goes the same
 way, one per run at most, and `reconcile` then adds its new VM.
 
+`up` and `infra deploy` refuse a plan that updates, replaces or deletes more than
+one Talos VM, more than one load balancer VM, or one of each, so several nodes
+leave the cluster one run at a time. Creating several VMs is allowed.
+
 ### 4. Control Plane Replacement (Safe Removal)
 
 ```

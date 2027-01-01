@@ -240,8 +240,8 @@ only `talops`. Terraform carries on applying or destroying until the pipe its
 output goes through is full, then stalls, so resume `talops` soon with `fg`. If the terminal
 closes, or Ctrl-C also stops a `tee` that `talops` is piped into, or the output
 goes to a pager that has stopped reading, the output is lost there but still
-written to `console.log` in the run's log directory, which is where to read how
-it ended (`SUMMARY.txt` next to it has the same as the run's error):
+written to `console.log` in the run's log directory, whose last `Run ended:` line
+says how it ended at every log level (`SUMMARY.txt` next to it has the same):
 
 - Terraform exited by itself after the interrupt. Its own output says what it
   finished, and `talops infra plan` shows what is left. If it could not upload
@@ -327,6 +327,55 @@ Generated hostnames differ between servers, so afterwards look with
 `talosctl -n <a running control plane> etcd remove-member <id>`. Never remove one
 that `etcd status` of a running server reports.
 
+The old server's Kubernetes node stays listed, and a drained one stays cordoned,
+which the automatic clean-up leaves alone. Once the new node is listed, delete the
+old one with `kubectl delete node <old node>`.
+
+### One VM at a time
+
+`up` and `infra deploy` refuse a plan that updates, replaces or deletes more than
+one Talos VM, more than one load balancer VM, or a Talos VM together with a load
+balancer VM: Terraform works on several at once and may reboot each, and the load
+balancer is the way to the API.
+Creating several new VMs is allowed. No flag lifts this. Before an update of one
+VM they also check that the cluster can spare it.
+
+Change the tfvars for one VM only, run the command, and check the cluster before
+the next. A change that comes from the Terraform files or the provider reaches
+every VM at once and cannot be split that way. Run `terraform plan
+-var-file=<tfvars>` in the `terraform` directory, and go by what it says for each
+VM. **These steps have not been tried on a real cluster.** Nothing checks a plan
+applied by hand, so read it: a target also takes what it depends on.
+
+The health checks, before the first VM and after each one:
+
+- `kubectl get nodes`: every node Ready, none `SchedulingDisabled`.
+- `talosctl -n <every control plane> etcd status`: every member answers, with no
+  error.
+- `kubectl -n longhorn-system get volumes.longhorn.io`: none `degraded` or
+  `faulted`.
+
+**update in-place** (`~`), workers first, control planes last:
+
+1. `kubectl drain <node> --ignore-daemonsets --delete-emptydir-data`
+2. `terraform apply -var-file=<tfvars> -target='<address of that VM>'`
+3. Wait for the node to be Ready, then `kubectl uncordon <node>`.
+
+**replace** (`-/+`): the new VM is blank, so nothing becomes Ready by itself.
+For a worker follow "Replaced workers", which has its own steps by hand. For a
+control plane, first run the health checks and drain it, then
+`terraform apply -var-file=<tfvars> -target='<address of that VM>'`, then follow
+"Replaced control planes" to the end, old etcd member included.
+
+**destroy** (`-`): take that one node out of the tfvars and remove it as usual,
+with `talops up`. If the Terraform files destroy it
+without a change to the tfvars, stop and find out why.
+
+**A load balancer VM**: one instance per apply with
+`-target='proxmox_virtual_environment_vm.haproxy["<vm_name>"]'`, and check that
+the API and a website answer before the next. A replace is guarded, see
+"Machines Terraform may not destroy".
+
 ### Replaced workers
 
 A replaced worker takes its disks, and the Longhorn copies on them, with it. So
@@ -379,12 +428,30 @@ checks pass.
    `talosctl -n <survivor> reset --graceful=false --reboot --system-labels-to-wipe=EPHEMERAL`
 6. Recover: `talosctl -n <survivor> bootstrap --recover-from=./db.snapshot`
    If this fails, keep `db.snapshot` and its copy and try again; do not wipe or
-   delete anything else.
-7. Take the other control planes out of the tfvars and run
-   `talops up --allow-failed-drain`, as a node that is off cannot be drained.
-   They are no etcd members any more, so this removes them and destroys their
-   VMs.
-8. Put them back and run `talops up`, which creates and configures them.
+   delete anything else. Then wait until `kubectl get nodes` answers.
+7. Remove the dead control planes, **one at a time**. `up` and `infra deploy`
+   refuse a plan with two of them, and a server that is off may also show as an
+   update, so do not use `up` here. Change nothing else in the tfvars, patches or
+   Terraform files until step 8 is done. For each dead control plane:
+   1. Take it, and only it, out of the tfvars.
+   2. `talops reconcile --plan`: one control plane to remove and nothing to add
+      or update, or stop. It ends with an error naming the servers that are off.
+   3. `talops reconcile --allow-failed-drain`, as a node that is off cannot be
+      drained. It is no etcd member any more, so this deletes its node and drops
+      it from the record. Its VM stays.
+   4. In the `terraform` directory, destroy that VM alone:
+
+      ```bash
+      terraform plan -var-file=<tfvars> -out=remove.tfplan \
+        -target='proxmox_virtual_environment_vm.controlplane["<vm_name>"]'
+      terraform apply remove.tfplan
+      ```
+
+      The plan must show exactly one VM to destroy and nothing to change, or stop.
+
+   These Terraform commands have not been tried on a real cluster.
+8. Put them back in the tfvars and run `talops up`, which creates and configures
+   them.
 
 ### Which machine talops acts on
 
@@ -440,9 +507,17 @@ whether one is left cordoned.
 `reconcile` and `up` give nodes their new configs one at a time: workers first,
 then control planes, so that a change which breaks a node shows on one that
 holds no etcd member. The plan lists them and says which of them reboot, as each
-node itself answers a dry run. A node that reboots is cordoned and drained
-first. A node that does not is sent its config so that Talos refuses it rather
-than reboot.
+node itself answers a dry run. It also shows what each node says its config
+changes, with a value shown only if both its name and its form are known to be
+harmless, as the difference holds the cluster's keys. A node that reboots is
+cordoned and drained first. A node that does not is sent its config so that Talos
+refuses it rather than reboot. On Talos 1.13.4 a dry run, by `talops` or by hand, cancels a
+pending `talosctl apply-config --mode=try` rollback, which keeps the config on
+trial: do not run `reconcile`, `reconcile --plan` or `up` during a trial.
+
+While a recorded node is cordoned, `reconcile` sends no new config and `upgrade`
+does not start: find out why it is, and uncordon it once it is healthy. Other
+runs of `reconcile` warn about it.
 
 Before the first node, and again before each, the cluster must be able to spare
 it: every other recorded node is a Ready Kubernetes node, and for a control
@@ -454,20 +529,64 @@ The next node gets its config only once the last is back, within 10 minutes: it
 is its VM, Talos says it is running and ready, Kubernetes reports it Ready, after
 a reboot under a new boot ID, and a control plane answers as an etcd member with
 no alarm. Then it is uncordoned and Longhorn must be healthy. A change without a
-reboot is judged after 30 seconds, so a fault that shows later is not caught. At
+reboot is judged after 75 seconds, so a fault that shows later is not caught. At
 the first node that does not come back the run stops, names the nodes done and
 not yet given a config, and says whether one is left cordoned. A node is recorded
 as done only once it is back, so the next `reconcile` starts with it; uncordon it
-yourself if it was left cordoned, as that run will not.
+yourself first if it was left cordoned, as that run sends nothing until then.
 
 `talops reconcile --nodes <address>[,<address>]` gives new configs to those nodes
 only. It does not limit nodes being added or removed.
 
 A change of Kubernetes version belongs to `talops upgrade-k8s`: applied this way,
-kubelets on workers would move before the API server.
+kubelets on workers would move before the API server. `reconcile` therefore sends
+no new config, and adds no node, unless every recorded node's kubelet and every
+API server run `kubernetes_version`, and also when it cannot ask them. A cluster
+part way through `upgrade-k8s` runs two versions and is refused until that
+upgrade is finished and the tfvars say so.
 
 The first bootstrap of a cluster does not wait like this, as there is no health
-to protect yet.
+to protect yet. So a run whose record says the cluster was never started asks
+each control plane address for etcd members first, and stops before any config
+if one answers, or if etcd says it was already started.
+
+### A first start that stopped
+
+A first start that stops after etcd was started, by Ctrl-C or the 5 minute limit,
+leaves a record that says the cluster was never started, and every later run
+refuses it. `talops` does not guess whether such a record is current: an old copy
+of one looks the same. Check by hand, and stop at the first check that fails.
+**These steps have not been tried on a real cluster.**
+
+Use this cluster's own login for every `talosctl` command:
+`--talosconfig clusters/<cluster>/secrets/talosconfig -e <address> -n <address>`.
+
+1. Open `clusters/<cluster>/state/bootstrap-state.json` and keep a copy.
+   `control_planes` must list at least one node, with its `vmid` and `ip`. If the
+   file is a backup or from another machine, stop: find the current one.
+2. For every node it lists, the UUID in `qm config <vmid>` (the `smbios1` line) on
+   its Proxmox host must be the one `talosctl ... get systeminformation -o yaml`
+   reports at its address.
+3. `talosctl ... etcd members` on the first listed control plane must answer and
+   list at least one member, and every member must be at the address of a listed
+   control plane. Stop if it errors, lists none or lists any other.
+4. No control plane may run workloads. Fetch a login into a file of its own, and
+   delete the file afterwards:
+
+   ```bash
+   talosctl ... kubeconfig ./first-start.kubeconfig --merge=false
+   kubectl --kubeconfig ./first-start.kubeconfig --server=https://<address>:6443 \
+     get namespaces,pods,pvc -A
+   ```
+
+   Expect only the namespaces of a new cluster, created when you started it, pods
+   in `kube-system` only and no volume claim. Stop at anything else, or if the API
+   does not answer.
+5. Set `"bootstrap_completed": true` in the record.
+6. The first start had not got to the load balancer: `talops haproxy apply`. The
+   control plane endpoint must resolve to it from this machine.
+7. `talops reconcile --plan`: it may add nodes. Stop at any update or removal.
+   Then `talops reconcile`.
 
 ### Failed drains
 
@@ -633,13 +752,14 @@ Do one step at a time, and stop at anything not listed as expected.
 1. For every node, compare `qm config <vmid>` (the `smbios1` line) on its Proxmox
    host with `talosctl -n <address> get systeminformation -o yaml`.
 2. `kubectl get nodes`, `talosctl -n <every control plane> etcd status` and the
-   Longhorn volumes: all nodes Ready, every etcd member healthy, all volumes
-   healthy.
+   Longhorn volumes: all nodes Ready and none `SchedulingDisabled`, every etcd
+   member healthy, all volumes healthy.
 3. `talosctl -n <address> get machinestatus` for every node: `running` and ready.
    A node that is not ready stops every change to the others.
 4. Save an etcd snapshot and copy it to a second machine.
 5. `talops infra plan`: no changes. Stop at any update, delete or replace; even an
-   update can reboot several VMs at once, the load balancer included.
+   update can reboot a VM, the load balancer included. `up` and `infra deploy`
+   refuse more than one such VM (see "One VM at a time"), but stop at one too.
 6. `talops haproxy plan`: no drift.
 7. `talops reconcile --plan`: every node unchanged and reported as its VM. Stop at
    BOOTSTRAP, Add, Remove or Update. Use `--plan`, not `--dry-run`: with a wrong
@@ -653,8 +773,8 @@ Do one step at a time, and stop at anything not listed as expected.
 2. Leave `up` until that has gone well. Do not use `--auto-approve`,
    `--force-reconfigure`, `--destroy-unrecorded-vms` or `--allow-failed-drain`.
 3. Before any config change, compare `kubernetes_version` in the tfvars with
-   `kubectl get nodes`. Stop if they differ: `talops` does not show it, and the
-   change would also move Kubernetes to the version in the tfvars.
+   `kubectl get nodes`. Stop if they differ: the change would also move
+   Kubernetes to the version in the tfvars. `talops` refuses this too.
 4. Look at what the change contains. `talops reconcile --plan` writes the new
    config files; then, for the one worker you start with:
 
@@ -662,8 +782,10 @@ Do one step at a time, and stop at anything not listed as expected.
    talosctl -n <address> apply-config --dry-run --file clusters/<cluster>/nodes/node-worker-<vmid>.yaml
    ```
 
-   It prints the difference and changes nothing. Stop at any line you did not
-   intend.
+   For a control plane the file is `node-control-plane-<vmid>.yaml`. It prints
+   the whole difference, keys included, and changes nothing, except that on
+   Talos 1.13.4 it cancels a pending `--mode=try` rollback. Stop at any line you
+   did not intend.
 5. Send it to that worker only, with `reconcile --nodes`. Check it before the next.
 
 ### First upgrade

@@ -235,6 +235,7 @@ func TestReconcile_FailedRemovalPrintsRecoverySteps(t *testing.T) {
 
 // A silent machine is taken out of the cluster, which must not read as wiped.
 func TestRunUp_RecoveryStepsTellResetFromNotReset(t *testing.T) {
+	allowSeveralVMs(t)
 	c := newLiveCluster(t)
 	c.withoutWorkers(t)
 	c.talos.machines = map[string]string{"127.0.0.20": ""}

@@ -26,9 +26,11 @@ type removalTalos interface {
 	NodeVersion(ctx context.Context, ip net.IP) (string, error)
 	SystemUUID(ctx context.Context, ip net.IP) (string, error)
 	MaintenanceSystemUUID(ctx context.Context, ip net.IP) (string, error)
-	DryRunConfig(ctx context.Context, ip net.IP, configPath string) (reboot bool, err error)
+	DryRunConfig(ctx context.Context, ip net.IP, configPath string) (reboot bool, diff string, err error)
 	ApplyRunningConfig(ctx context.Context, ip net.IP, configPath string, reboot bool) error
 	MachineReady(ctx context.Context, ip net.IP) error
+	BootstrapEtcd(ctx context.Context, ip net.IP) error
+	WaitForEtcdHealthy(ctx context.Context, ip net.IP, maxWait time.Duration) error
 	ApplyConfigWithRetry(ctx context.Context, ip net.IP, configPath string, role types.Role, maxAttempts int, proof talos.Proof) error
 }
 

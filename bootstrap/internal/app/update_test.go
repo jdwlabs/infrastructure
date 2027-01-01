@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jdwlabs/infrastructure/bootstrap/internal/kubectl"
 	"github.com/jdwlabs/infrastructure/bootstrap/internal/state"
@@ -231,4 +232,20 @@ func TestReconcilePlan_ChecksEveryNodeIsItsVM(t *testing.T) {
 	assert.Contains(t, c.console.String(), "VMID 200 at 127.0.0.10: is its VM")
 	assert.Contains(t, c.console.String(), "one at a time")
 	assert.Empty(t, applies(t, c))
+}
+
+func TestUpdateConfigs_NamesTheWayByHandWhenItCannotSpareANode(t *testing.T) {
+	c := bothWorkers(t)
+	c.set(t, "nodes", "worker-0 NotReady <none> 1d v1.36.0 127.0.0.20 <none> Talos\n"+
+		"worker-1 Ready <none> 1d v1.36.0 127.0.0.21 <none> Talos\n")
+
+	err := c.reconfigure(t, types.ReconcilePlan{UpdateConfigs: []types.VMID{301}})
+
+	require.ErrorContains(t, err, "cannot spare VMID 301")
+	assert.ErrorContains(t, err, "talosctl -n 127.0.0.21 apply-config --file clusters/test/nodes/node-worker-301.yaml --dry-run")
+}
+
+func TestConfigSettle_OutlastsKubernetesNoticingADeadKubelet(t *testing.T) {
+	assert.GreaterOrEqual(t, configSettle, 60*time.Second)
+	assert.LessOrEqual(t, configSettle, 90*time.Second)
 }

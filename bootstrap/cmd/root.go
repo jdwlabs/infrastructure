@@ -26,10 +26,14 @@ func Execute() error {
 	}()
 
 	rootCmd := newRootCmd(a)
+	// Printed here instead, after the run's files are written: the print blocks
+	// for as long as a paused pager does.
+	rootCmd.SilenceErrors = true
 	runErr = rootCmd.Execute()
 	a.Close(runErr)
 	a.Session = nil // prevent double-close in defer
 	if runErr != nil {
+		rootCmd.PrintErrln(rootCmd.ErrPrefix(), runErr.Error())
 		return runErr
 	}
 	return nil
@@ -285,7 +289,9 @@ nodes out of the cluster. A plan may replace one worker of a bootstrapped
 cluster, which is drained and removed first; 'talops reconcile' then adds it.
 
 A plan that destroys or replaces a control plane VM of a bootstrapped cluster
-is refused unless etcd keeps its quorum without that member.`,
+is refused unless etcd keeps its quorum without that member. A plan that
+updates, replaces or deletes more than one Talos VM or load balancer VM, or one
+of each, is refused.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx, cancel := signalContext()
 			defer cancel()

@@ -24,7 +24,9 @@ var (
 	nodeBackPoll    = 10 * time.Second
 	// configSettle is how long a change applied without a reboot is given to
 	// restart what it restarts, before the node is judged.
-	configSettle = 30 * time.Second
+	// Kubernetes takes some 40 to 50 seconds to notice a dead kubelet, so this
+	// has to be longer for a node to be judged by it.
+	configSettle = 75 * time.Second
 )
 
 // updateOrder is the order nodes get new configs in: workers first, so that a
@@ -84,9 +86,10 @@ func (app *App) assessUpdates(
 	deployed *types.ClusterState,
 	stateMgr *state.Manager,
 	talosClient *talos.Client,
-) (map[types.VMID]bool, error) {
+) (map[types.VMID]bool, map[types.VMID]string, error) {
 	nodes := app.removalAPI(talosClient)
 	reboots := make(map[types.VMID]bool)
+	diffs := make(map[types.VMID]string)
 	var failures []error
 	for _, vmid := range updateOrder(plan, desired, deployed) {
 		ip := recordedIP(deployed, vmid)
@@ -94,14 +97,14 @@ func (app *App) assessUpdates(
 			failures = append(failures, fmt.Errorf("%w. %s", unproven(err, vmid, ip), identityCheck(vmid, ip)))
 			continue
 		}
-		reboot, err := app.askReboot(ctx, desired[vmid], ip, stateMgr, talosClient)
+		reboot, diff, err := app.askReboot(ctx, desired[vmid], ip, stateMgr, talosClient)
 		if err != nil {
 			failures = append(failures, fmt.Errorf("VMID %d, at %s: %w", vmid, ip, err))
 			continue
 		}
-		reboots[vmid] = reboot
+		reboots[vmid], diffs[vmid] = reboot, diff
 	}
-	return reboots, errors.Join(failures...)
+	return reboots, diffs, errors.Join(failures...)
 }
 
 // askReboot renders a node's config and asks the node what applying it takes.
@@ -111,17 +114,17 @@ func (app *App) askReboot(
 	ip net.IP,
 	stateMgr *state.Manager,
 	talosClient *talos.Client,
-) (bool, error) {
+) (bool, string, error) {
 	if _, err := talosClient.GenerateNodeConfig(ctx, spec, app.Cfg.SecretsDir); err != nil {
-		return false, fmt.Errorf("generate its config: %w", err)
+		return false, "", fmt.Errorf("generate its config: %w", err)
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, machineProbeTimeout)
 	defer cancel()
-	reboot, err := app.removalAPI(talosClient).DryRunConfig(probeCtx, ip, stateMgr.NodeConfigPath(spec.VMID, spec.Role))
+	reboot, diff, err := app.removalAPI(talosClient).DryRunConfig(probeCtx, ip, stateMgr.NodeConfigPath(spec.VMID, spec.Role))
 	if err != nil {
-		return false, fmt.Errorf("ask what its new config takes: %w", err)
+		return false, "", fmt.Errorf("ask what its new config takes: %w", err)
 	}
-	return reboot, nil
+	return reboot, diff, nil
 }
 
 // checkIdentities reports which recorded nodes are their VMs, for --plan.
@@ -180,7 +183,7 @@ func (app *App) updateConfigs(
 	// A cluster too weak for any of the changes is refused before the first.
 	if !run.starting {
 		for _, vmid := range order {
-			if err := run.canSpare(ctx, vmid, plan.Reboots[vmid]); err != nil {
+			if err := run.spare(ctx, vmid, plan.Reboots[vmid]); err != nil {
 				return stopped(0, err)
 			}
 		}
@@ -227,7 +230,7 @@ func (r *updateRun) update(ctx context.Context, vmid types.VMID, planned map[typ
 	if err := prove(); err != nil {
 		return false, err
 	}
-	reboot, err := app.askReboot(ctx, spec, ip, r.stateMgr, r.talosClient)
+	reboot, _, err := app.askReboot(ctx, spec, ip, r.stateMgr, r.talosClient)
 	if err != nil {
 		return false, fmt.Errorf("VMID %d, at %s: %w", vmid, ip, err)
 	}
@@ -237,7 +240,7 @@ func (r *updateRun) update(ctx context.Context, vmid types.VMID, planned map[typ
 
 	var name, bootID string
 	if !r.starting {
-		if err := r.canSpare(ctx, vmid, reboot); err != nil {
+		if err := r.spare(ctx, vmid, reboot); err != nil {
 			return false, err
 		}
 		if reboot {
@@ -306,15 +309,30 @@ func (r *updateRun) update(ctx context.Context, vmid types.VMID, planned map[typ
 	return true, nil
 }
 
-// canSpare refuses a change to a node the cluster could not do without for a
-// while: any change can leave it broken, not only one that reboots.
-func (r *updateRun) canSpare(ctx context.Context, vmid types.VMID, reboot bool) error {
-	refuse := func(format string, args ...any) error {
-		return fmt.Errorf("the cluster cannot spare VMID %d now: "+format+". Bring that back first", append([]any{vmid}, args...)...)
+// spare refuses a config change to a node the cluster could not do without for
+// a while: any change can leave it broken, not only one that reboots.
+func (r *updateRun) spare(ctx context.Context, vmid types.VMID, reboot bool) error {
+	if err := r.canSpare(ctx, vmid, r.desired[vmid].Role, reboot); err != nil {
+		ip := recordedIP(r.deployed, vmid)
+		show, send := r.app.byHand(ip, r.stateMgr.NodeConfigPath(vmid, r.desired[vmid].Role))
+		return fmt.Errorf("the cluster cannot spare VMID %d now: %w. Bring that back first. If this change is itself "+
+			"the repair, send it by hand, to this node only: `%s` shows what it changes, and `%s` sends it, "+
+			"which reboots the node if the change needs that", vmid, err, show, send)
 	}
+	return nil
+}
 
+// byHand names the commands that show and send one node's config without talops.
+func (app *App) byHand(ip net.IP, path string) (show, send string) {
+	send = fmt.Sprintf("talosctl -n %s apply-config --file %s", ip, path)
+	return send + " --dry-run", send
+}
+
+// canSpare says what the cluster lacks to do without the node for a while, or
+// nil. The volumes are asked about only if it is to reboot.
+func (r *updateRun) canSpare(ctx context.Context, vmid types.VMID, role types.Role, reboot bool) error {
 	total := len(r.deployed.ControlPlanes)
-	if r.desired[vmid].Role == types.RoleControlPlane && total > 1 {
+	if role == types.RoleControlPlane && total > 1 {
 		healthy := 0
 		var unwell []string
 		for _, cp := range r.deployed.ControlPlanes {
@@ -333,27 +351,27 @@ func (r *updateRun) canSpare(ctx context.Context, vmid types.VMID, reboot bool) 
 			needed = total
 		}
 		if healthy < needed {
-			return refuse("etcd quorum needs %d healthy members besides it and has %d: %s",
+			return fmt.Errorf("etcd quorum needs %d healthy members besides it and has %d: %s",
 				needed, healthy, strings.Join(unwell, ", "))
 		}
 	}
 
 	listed, err := r.k8s.GetParsedNodes(ctx)
 	if err != nil {
-		return refuse("the nodes could not be listed: %w", err)
+		return fmt.Errorf("the nodes could not be listed: %w", err)
 	}
 	for _, node := range slices.Concat(r.deployed.ControlPlanes, r.deployed.Workers) {
 		if node.VMID == vmid {
 			continue
 		}
 		if !slices.ContainsFunc(listed, func(k kubectl.KubeNode) bool { return k.IP == node.IP.String() && ready(k) }) {
-			return refuse("VMID %d, at %s, is not a Ready Kubernetes node", node.VMID, node.IP)
+			return fmt.Errorf("VMID %d, at %s, is not a Ready Kubernetes node", node.VMID, node.IP)
 		}
 	}
 	if reboot {
 		// No time to wait: this asks once.
 		if err := r.k8s.WaitForLonghornVolumesHealthy(ctx, 0); err != nil {
-			return refuse("%w", err)
+			return err
 		}
 	}
 	return nil

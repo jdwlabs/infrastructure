@@ -44,6 +44,7 @@ type upgradeDeps interface {
 	UncordonNode(ctx context.Context, nodeName string) error
 	WaitForLonghornVolumesHealthy(ctx context.Context, d time.Duration) error
 	SystemUUID(ctx context.Context, ip net.IP) (string, error)
+	GetParsedNodes(ctx context.Context) ([]kubectl.KubeNode, error)
 	NodeSystemUUIDs(ctx context.Context) (map[string]string, error)
 }
 
@@ -95,6 +96,10 @@ func (r *realUpgradeDeps) SystemUUID(ctx context.Context, ip net.IP) (string, er
 
 func (r *realUpgradeDeps) NodeSystemUUIDs(ctx context.Context) (map[string]string, error) {
 	return r.kubectl.NodeSystemUUIDs(ctx)
+}
+
+func (r *realUpgradeDeps) GetParsedNodes(ctx context.Context) ([]kubectl.KubeNode, error) {
+	return r.kubectl.GetParsedNodes(ctx)
 }
 
 // proveUpgradeNode refuses to go on unless the machine at the node's address is
@@ -205,8 +210,13 @@ func (app *App) runUpgradeWithState(ctx context.Context, deployed *types.Cluster
 	}
 
 	app.printUpgradePlan(plan, target, deps, ctx)
+	listed, listErr := deps.GetParsedNodes(ctx)
+	cordoned := cordonedNodes(listed, deployed, nil)
 
 	if cfg.PlanMode || cfg.DryRun {
+		if len(cordoned) > 0 {
+			app.warn(app.cordonedWarning(cordoned))
+		}
 		app.Logger.Info("plan mode — exiting without changes")
 		return nil
 	}
@@ -220,6 +230,13 @@ func (app *App) runUpgradeWithState(ctx context.Context, deployed *types.Cluster
 	again := fmt.Sprintf("talops upgrade --image %s", targetImage)
 	if len(nodeFilter) > 0 {
 		again += " with the same --nodes"
+	}
+	// An upgrade takes a node down, and one left cordoned takes none of its pods.
+	if listErr != nil {
+		return fmt.Errorf("no node was changed: the nodes could not be listed to look for cordoned ones: %w", listErr)
+	}
+	if len(cordoned) > 0 {
+		return fmt.Errorf("no node was changed: %s. Then run `%s` again", app.cordonedWarning(cordoned), again)
 	}
 	// Every node of the run is vetted before the first one is touched.
 	for _, entry := range plan {
