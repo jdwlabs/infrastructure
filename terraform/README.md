@@ -213,6 +213,24 @@ take the new machines for already bootstrapped.
 override a refusal, retry a failed apply with a fresh plan, or put a time limit
 on the destroy itself.
 
+### Stopping a run
+
+On Ctrl-C, SIGTERM or a planning timeout, `talops` interrupts Terraform and
+waits for it to exit, so Terraform can finish the operations in flight, write
+the state and release the lock. Leave it running: pressing Ctrl-C again does
+nothing. The error at the end says which of these happened:
+
+- Terraform exited by itself. The state holds what it finished; the rest was not
+  done. Run `talops infra plan` to see what is left.
+- Terraform was still running 10 minutes after the interrupt (10 seconds for a
+  command that writes no state) and was killed, with its child processes. The
+  state may be missing its last changes and the lock may still be held. Run
+  `terraform plan` before anything else, and `terraform force-unlock <ID>` only
+  once no Terraform process is left.
+
+On Windows `talops` cannot send the interrupt itself. Ctrl-C at the console
+reaches Terraform directly; a planning timeout only waits, then kills.
+
 `talops down` and `talops up` both plan before they touch a node. If Terraform
 refuses the plan, or you decline it, no node is drained or reset. `up` removes
 only nodes whose VMs the plan deletes and lists them before asking. It stops
