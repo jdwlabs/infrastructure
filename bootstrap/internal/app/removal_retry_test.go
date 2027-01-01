@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/jdwlabs/infrastructure/bootstrap/internal/kubectl"
 	"github.com/jdwlabs/infrastructure/bootstrap/internal/state"
@@ -236,7 +237,11 @@ func TestReconcile_FailedRecoveryKeepsTheRecord(t *testing.T) {
 	c.app.Cfg.AutoApprove = false
 	answerPrompts(t, "y")
 
-	err = c.app.executePlan(context.Background(), &types.ReconcilePlan{}, desired, deployed,
+	// The deadline ends the retries of the bootstrap that cannot succeed.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	err = c.app.executePlan(ctx, &types.ReconcilePlan{}, desired, deployed,
 		map[types.VMID]*types.LiveNode{200: {VMID: 200, IP: net.ParseIP("127.0.0.10")}},
 		mgr, nil, talos.NewClient(c.app.Cfg), kubectl.NewClient(c.app.Logger))
 
