@@ -79,49 +79,72 @@ func sortedNodeNames(nodeNames map[types.VMID]string) []string {
 	return names
 }
 
-// touchedNode is a node a removal has drained or taken out of the cluster.
+// touchedNode is a node a removal has drained or changed.
 type touchedNode struct {
 	vmid types.VMID
 	ip   net.IP
 	name string
-	// left: taken out of the cluster, whether or not its machine was reset.
-	left, reset bool
+	// What has happened to it, in the order a removal goes. saved means the
+	// record no longer lists it.
+	outOfEtcd, deleted, reset, saved bool
 }
 
-// noteTouched records that a removal changed a node, for the recovery steps.
-func (app *App) noteTouched(node touchedNode) {
+// taken reports whether more than a drain has happened to the node.
+func (n touchedNode) taken() bool { return n.outOfEtcd || n.deleted || n.reset || n.saved }
+
+// touch returns the entry of a node a removal is changing.
+func (app *App) touch(vmid types.VMID, ip net.IP) *touchedNode {
 	for i := range app.touched {
-		if app.touched[i].vmid == node.vmid {
-			app.touched[i] = node
-			return
+		if app.touched[i].vmid == vmid {
+			return &app.touched[i]
 		}
 	}
-	app.touched = append(app.touched, node)
+	app.touched = append(app.touched, touchedNode{vmid: vmid, ip: ip})
+	return &app.touched[len(app.touched)-1]
 }
 
 // printRemovalRecovery is what to do after a run stops once it has drained or
-// reset nodes it was removing. again is the command that finishes the removal.
+// changed nodes it was removing. again is the command that finishes the removal.
 func (app *App) printRemovalRecovery(again string) {
 	if len(app.touched) == 0 {
 		return
 	}
 	w := app.Session.Console
 	line := func(format string, args ...any) { _, _ = fmt.Fprintf(w, format+"\n", args...) }
-	describe := func(node touchedNode) {
-		if node.name == "" {
-			line("  VMID %d (%s)", node.vmid, node.ip)
-			return
+	describe := func(node touchedNode, facts ...string) {
+		who := node.ip.String()
+		if node.name != "" {
+			who += ", Kubernetes node " + node.name
 		}
-		line("  VMID %d (%s, Kubernetes node %s)", node.vmid, node.ip, node.name)
+		line("  VMID %d (%s)%s", node.vmid, who, strings.Join(facts, ""))
 	}
 
-	var cordoned, gone []touchedNode
+	var cordoned, reset, notReset []touchedNode
 	for _, node := range app.touched {
-		if node.left {
-			gone = append(gone, node)
-		} else {
+		switch {
+		case !node.taken():
 			cordoned = append(cordoned, node)
+		case node.reset:
+			reset = append(reset, node)
+		default:
+			notReset = append(notReset, node)
 		}
+	}
+	facts := func(node touchedNode) []string {
+		var facts []string
+		if node.outOfEtcd {
+			facts = append(facts, ", out of etcd")
+		}
+		switch {
+		case node.deleted:
+			facts = append(facts, ", deleted from Kubernetes")
+		case node.name != "":
+			facts = append(facts, ", still listed in Kubernetes")
+		}
+		if node.saved {
+			return append(facts, ", dropped from the record")
+		}
+		return append(facts, ", still in the record")
 	}
 
 	line("\nHOW TO RECOVER")
@@ -134,28 +157,41 @@ func (app *App) printRemovalRecovery(again string) {
 		}
 		app.printUncordon(w, names)
 	}
-	if len(gone) > 0 {
-		// A machine that did not answer, or refused, still holds its configuration.
-		for _, group := range []struct {
-			title string
-			reset bool
-		}{{"Already reset and taken out of the cluster:", true}, {"Taken out of the cluster but NOT reset:", false}} {
-			nodes := slices.DeleteFunc(slices.Clone(gone), func(n touchedNode) bool { return n.reset != group.reset })
-			if len(nodes) == 0 {
-				continue
-			}
-			line("\n%s", group.title)
-			for _, node := range nodes {
-				describe(node)
-			}
+	if len(reset)+len(notReset) == 0 {
+		return
+	}
+	for _, group := range []struct {
+		title string
+		nodes []touchedNode
+	}{{"Already reset and taken out of the cluster:", reset}, {"Taken out of the cluster but NOT reset:", notReset}} {
+		if len(group.nodes) == 0 {
+			continue
 		}
-		line("\nTo finish the removal, run:")
-		line("  %s", again)
-		line("\nTo take one back instead, keep it in the tfvars, start its VM if it is off, and reconcile." +
-			"\nA VM Terraform already destroyed needs `talops up`.")
-		for _, node := range gone {
+		line("\n%s", group.title)
+		for _, node := range group.nodes {
+			describe(node, facts(node)...)
+		}
+	}
+
+	line("\nFinish the removal first:")
+	line("  %s", again)
+	// A node the record still lists is not added again by any command.
+	line("A node can only be added again once its removal is finished and the record no longer lists it.")
+	if len(reset) > 0 {
+		line("\nTo have a reset node back then: put it in the tfvars, start its VM if it is off, and reconcile." +
+			"\nA VM Terraform has destroyed by then needs `talops up`.")
+		for _, node := range reset {
 			line("  qm start %d    (on the Proxmox host that has it)", node.vmid)
 		}
 		line("  talops reconcile")
+	}
+	if len(notReset) > 0 {
+		line("\nA node that was NOT reset still holds its configuration, and a control plane its old etcd data," +
+			"\nso it cannot be added again as it is. Keep its VM off:")
+		for _, node := range notReset {
+			line("  qm stop %d    (on the Proxmox host that has it)", node.vmid)
+		}
+		line("To use it again, have the VM recreated: with it out of the tfvars `talops up` destroys it, and once" +
+			"\nit is back in the tfvars `talops up` creates and configures it.")
 	}
 }

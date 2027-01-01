@@ -119,6 +119,8 @@ type fakeTalos struct {
 	silent []string
 	// answersAs overrides the member an address says it is.
 	answersAs map[string]uint64
+	// resetErr fails every reset.
+	resetErr error
 	// removalsBeforeErr is how many removals succeed before removeMemberErr.
 	removalsBeforeErr int
 }
@@ -197,7 +199,7 @@ func (f *fakeTalos) RemoveEtcdMember(_ context.Context, _ net.IP, id uint64) err
 
 func (f *fakeTalos) ResetNode(_ context.Context, ip net.IP, _ bool) error {
 	f.record("talos reset " + ip.String())
-	return nil
+	return f.resetErr
 }
 
 // machineNames is the VM behind each address and VMID of the test cluster.

@@ -433,6 +433,7 @@ func (app *App) removeDepartingNodes(
 			return stop(fmt.Errorf("save state after removing VMID %d: %w", vmid, err))
 		}
 		removed = append(removed, vmid)
+		app.touch(vmid, nodeIP).saved = true
 	}
 
 	for i, vmid := range plan.RemoveControlPlanes {
@@ -468,6 +469,7 @@ func (app *App) removeDepartingNodes(
 			return stop(fmt.Errorf("save state after removing VMID %d: %w", vmid, err))
 		}
 		removed = append(removed, vmid)
+		app.touch(vmid, nodeIP).saved = true
 	}
 
 	// The removals took time, so ask again before the replaced VMs go.
@@ -519,7 +521,7 @@ func (app *App) removeNodeFromCluster(
 		drainErr = nil
 	case drainErr == nil:
 		progress.name, progress.state = nodeName, "may be cordoned, the drain did not finish"
-		app.noteTouched(touchedNode{vmid: vmid, ip: nodeIP, name: nodeName})
+		app.touch(vmid, nodeIP).name = nodeName
 		drainErr = k8sClient.DrainNode(ctx, nodeName)
 		if drainErr == nil {
 			progress.state = "drained and still cordoned"
@@ -566,12 +568,16 @@ func (app *App) removeNodeFromCluster(
 		if err != nil {
 			return fmt.Errorf("remove etcd member of VMID %d: %w", vmid, err)
 		}
-		progress.state = "out of etcd, not reset, still in the record"
+		app.touch(vmid, nodeIP).outOfEtcd = true
+		progress.state = "out of etcd, still in the record"
 	}
 
 	if nodeName != "" {
 		if err := k8sClient.DeleteNode(ctx, nodeName); err != nil {
 			app.Logger.Warn("failed to delete node from k8s", zap.String("node", nodeName), zap.Error(err))
+		} else {
+			app.touch(vmid, nodeIP).deleted = true
+			progress.state = "deleted from Kubernetes, not reset, still in the record"
 		}
 	}
 
@@ -579,7 +585,8 @@ func (app *App) removeNodeFromCluster(
 		// Resetting by address would hit whatever holds it next.
 		app.Logger.Warn("the machine did not answer, so nothing at its address was reset",
 			zap.Int("vmid", int(vmid)), zap.String("ip", nodeIP.String()))
-		app.noteTouched(touchedNode{vmid: vmid, ip: nodeIP, name: nodeName, left: true})
+		_, _ = fmt.Fprintf(app.Session.Console, "VMID %d did not answer at %s and was NOT reset. "+
+			"If its VM still exists, keep it off.\n", vmid, nodeIP)
 		return nil
 	}
 	resetErr := talosClient.ResetNode(ctx, nodeIP, true)
@@ -589,8 +596,12 @@ func (app *App) removeNodeFromCluster(
 			app.Logger.Warn("forced reset also failed", zap.Int("vmid", int(vmid)), zap.Error(resetErr))
 		}
 	}
-	app.noteTouched(touchedNode{vmid: vmid, ip: nodeIP, name: nodeName, left: true, reset: resetErr == nil})
-	progress.state = "reset, still in the record"
+	if resetErr == nil {
+		app.touch(vmid, nodeIP).reset = true
+		progress.state = "reset, still in the record"
+	} else if progress.state != "" {
+		progress.state += "; the reset FAILED"
+	}
 	return nil
 }
 
