@@ -712,8 +712,9 @@ func (app *App) RunDown(ctx context.Context, skipDrain, force bool) error {
 	opts.loss = loss
 	opts.allowUnrecorded = app.Cfg.DestroyUnrecordedVMs
 	if !skipDrain {
+		opts.drainedNodes = make(map[types.VMID]string)
 		opts.beforeDestroy = func(ctx context.Context) error {
-			err := app.drainAllNodes(ctx)
+			err := app.drainAllNodes(ctx, opts.drainedNodes)
 			if err == nil || ctx.Err() != nil {
 				return nil
 			}
@@ -742,8 +743,8 @@ func (app *App) RunDown(ctx context.Context, skipDrain, force bool) error {
 	// Without this, stale state causes the reconciler to skip bootstrap
 	// and fail trying to reach a K8s API that doesn't exist yet.
 	if err := app.resetBootstrapState(ctx); err != nil {
-		return fmt.Errorf("down: the cluster is destroyed but its bootstrap record still describes it; "+
-			"run `talops down --clear-record`: %w", err)
+		return fmt.Errorf("down: the cluster is destroyed but its bootstrap record still describes it, "+
+			"VMIDs %v included; run `talops down --clear-record`: %w", opts.recorded, err)
 	}
 
 	return nil
@@ -866,7 +867,9 @@ func (app *App) loadDeployedState(ctx context.Context) (*types.ClusterState, err
 	return deployed, nil
 }
 
-func (app *App) drainAllNodes(ctx context.Context) error {
+// drainAllNodes drains every recorded node, noting in names each Kubernetes node
+// it set out to drain.
+func (app *App) drainAllNodes(ctx context.Context, names map[types.VMID]string) error {
 	deployed, err := app.loadDeployedState(ctx)
 	if err != nil {
 		return err
@@ -915,6 +918,7 @@ func (app *App) drainAllNodes(ctx context.Context) error {
 	failCount += len(unproven)
 
 	for _, target := range targets {
+		names[target.vmid] = target.name
 		app.Logger.Info("draining node", zap.String("node", target.name), zap.Int("vmid", int(target.vmid)))
 		if err := k8sClient.DrainNode(ctx, target.name); err != nil {
 			app.Logger.Warn("drain failed", zap.String("node", target.name), zap.Error(err))
