@@ -646,9 +646,15 @@ func (app *App) executePlan(
 				// cannot be undone here.
 				app.Logger.Warn("kubeconfig refresh failed",
 					zap.String("ip", cpIP.String()), zap.Error(fetchErr))
-				if answering := app.answeringControlPlane(ctx, app.removalAPI(talosClient), deployed.ControlPlanes); answering != nil {
+				answering, unasked := app.answeringControlPlane(ctx, app.removalAPI(talosClient), deployed.ControlPlanes)
+				if answering != nil {
 					return fmt.Errorf("refresh kubeconfig from %s: the bootstrap record is unchanged, and no rebuild "+
 						"is offered because control plane %s answers: %w", cpIP, answering, fetchErr)
+				}
+				if len(unasked) > 0 {
+					return fmt.Errorf("refresh kubeconfig from %s: the bootstrap record is unchanged, and no rebuild "+
+						"is offered because control plane VMID(s) %v could not be asked; give each its address in the "+
+						"record and run `talops reconcile` again: %w", cpIP, unasked, fetchErr)
 				}
 				if !app.confirmRebuild(ctx) {
 					return fmt.Errorf("no recorded control plane answers, the bootstrap record is unchanged; "+
@@ -1106,23 +1112,47 @@ func (app *App) executePlan(
 	return nil
 }
 
-// answeringControlPlane returns the first recorded control plane that serves the
-// Kubernetes API or answers for its etcd members, or nil. The Talos port alone
-// says nothing: a recreated VM listens on it too.
-func (app *App) answeringControlPlane(ctx context.Context, nodes removalTalos, recorded []types.NodeState) net.IP {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	dialer := net.Dialer{Timeout: 5 * time.Second}
+// answeringControlPlane returns the first recorded control plane that answers,
+// or those that could not be asked. Each has its own time limit, so one that
+// hangs does not speak for the rest.
+func (app *App) answeringControlPlane(ctx context.Context, nodes removalTalos, recorded []types.NodeState) (net.IP, []types.VMID) {
+	var unasked []types.VMID
 	for _, cp := range recorded {
-		if conn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(cp.IP.String(), "6443")); err == nil {
-			_ = conn.Close()
-			return cp.IP
+		if cp.IP != nil && controlPlaneAnswers(ctx, nodes, cp.IP) {
+			return cp.IP, nil
 		}
-		if _, err := nodes.GetEtcdMembers(ctx, cp.IP); err == nil {
-			return cp.IP
+		if cp.IP == nil || ctx.Err() != nil {
+			unasked = append(unasked, cp.VMID)
 		}
 	}
-	return nil
+	return nil, unasked
+}
+
+// controlPlaneProbeTimeout bounds each question to a control plane.
+var controlPlaneProbeTimeout = 10 * time.Second
+
+// controlPlaneAnswers reports whether the control plane serves the Kubernetes
+// API or answers an authenticated Talos call. The Talos port alone says nothing:
+// a recreated VM listens on it too, but does not hold this cluster's certificates.
+func controlPlaneAnswers(ctx context.Context, nodes removalTalos, ip net.IP) bool {
+	probe := func(ask func(context.Context) error) bool {
+		ctx, cancel := context.WithTimeout(ctx, controlPlaneProbeTimeout)
+		defer cancel()
+		return ask(ctx) == nil
+	}
+	return probe(func(ctx context.Context) error {
+		conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", net.JoinHostPort(ip.String(), "6443"))
+		if err == nil {
+			_ = conn.Close()
+		}
+		return err
+	}) || probe(func(ctx context.Context) error {
+		_, err := nodes.GetEtcdMembers(ctx, ip)
+		return err
+	}) || probe(func(ctx context.Context) error {
+		_, err := nodes.NodeVersion(ctx, ip)
+		return err
+	})
 }
 
 // confirmRebuild asks whether to forget the recorded cluster and bootstrap a new
