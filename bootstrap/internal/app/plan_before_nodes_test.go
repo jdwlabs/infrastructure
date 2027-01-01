@@ -123,6 +123,9 @@ type fakeTalos struct {
 	resetErr error
 	// removalsBeforeErr is how many removals succeed before removeMemberErr.
 	removalsBeforeErr int
+	// movesAfterSend has another machine take the address once a blank one has
+	// been sent its config, which the next attempt then finds.
+	movesAfterSend bool
 }
 
 func (f *fakeTalos) record(call string) {
@@ -256,6 +259,10 @@ func (f *fakeTalos) ApplyConfigWithRetry(ctx context.Context, ip net.IP, _ strin
 		return err
 	}
 	f.record("talos apply " + ip.String())
+	if f.movesAfterSend {
+		f.machines = map[string]string{ip.String(): "uuid-devbox"}
+		return proof(ctx, true)
+	}
 	return errApplied
 }
 
