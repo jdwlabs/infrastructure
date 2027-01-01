@@ -70,8 +70,8 @@ func hasTerraformFiles(dir string) bool {
 }
 
 // forceDestroyTimeout bounds the reading and planning of a forced destroy. It
-// never covers the destroy itself: an expired context kills Terraform outright,
-// part way through and possibly still holding the state lock.
+// never covers the destroy itself: an expired context stops Terraform part way
+// through.
 var forceDestroyTimeout = 120 * time.Second
 
 // applyRetryDelay is the first pause between attempts at an apply.
@@ -552,7 +552,7 @@ func (app *App) destroyInfra(ctx context.Context, tfDir string, opts destroyOpti
 		if err := runner.Apply(ctx, planFile, applyArgs...); err != nil {
 			// A direct destroy plans afresh and approves itself, past every
 			// check made on the confirmed plan.
-			if force && !opts.strict {
+			if force && !opts.strict && ctx.Err() == nil {
 				app.Logger.Warn("plan apply failed, trying direct destroy", zap.Error(err))
 				if err := runner.Destroy(ctx, tfOpts...); err != nil {
 					return false, fmt.Errorf("terraform destroy failed: %w", err)

@@ -39,13 +39,6 @@ func (r *Runner) SetOutput(w io.Writer) {
 	r.output = w
 }
 
-// command builds an exec.Cmd rooted in the terraform directory
-func (r *Runner) command(ctx context.Context, args ...string) *exec.Cmd {
-	cmd := execCommandContext(ctx, "terraform", args...)
-	cmd.Dir = r.dir
-	return cmd
-}
-
 // Init runs terraform init with -input=false so a pending backend change
 // fails fast instead of hanging on an interactive migration prompt.
 func (r *Runner) Init(ctx context.Context) error {
@@ -133,6 +126,9 @@ func (r *Runner) ApplyWithRetry(ctx context.Context, planFile string, maxRetries
 		r.logger.Info("terraform apply attempt", zap.Int("attempt", attempt), zap.Int("max", maxRetries))
 
 		if err := r.Apply(ctx, planFile); err != nil {
+			if ctx.Err() != nil {
+				return err
+			}
 			if attempt >= maxRetries {
 				return fmt.Errorf("terraform apply failed after %d attempts: %w", maxRetries, err)
 			}
