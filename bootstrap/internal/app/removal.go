@@ -184,12 +184,14 @@ func checkControlPlaneRemoval(
 			_, ok := talos.FindEtcdMember([]talos.EtcdMember{member}, cp.IP)
 			return ok
 		}) {
-			unknown = append(unknown, fmt.Sprintf("%d (%s)", member.ID, strings.TrimSpace(member.Hostname+" "+strings.Join(member.PeerURLs, " "))))
+			unknown = append(unknown, fmt.Sprintf("%s (%s)", etcdres.FormatMemberID(member.ID),
+				strings.TrimSpace(member.Hostname+" "+strings.Join(member.PeerURLs, " "))))
 		}
 	}
 	if len(unknown) > 0 {
 		return refuse("etcd has members that match no recorded control plane: %s. "+
-			"Remove a stale one (`talosctl -n %s etcd remove-member <id>`) or correct the address in the record, then run again",
+			"Correct the address in the record, or remove a stale one: never one that `talosctl -n <ip> etcd status` "+
+			"of a running server reports. Then `talosctl -n %s etcd remove-member <id>` and run again",
 			strings.Join(unknown, ", "), removal.endpoint)
 	}
 
