@@ -2,6 +2,7 @@ package discovery
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"fmt"
 	"net"
@@ -50,6 +51,12 @@ func NewScanner(sshUser string, nodeIPs map[string]net.IP, insecureSSH bool) *Sc
 // getConn returns a pooled SSH client for the given host IP, dialing on first use.
 // The connection is cached for the lifetime of the Scanner.
 func (s *Scanner) getConn(ip net.IP) (*ssh.Client, error) {
+	return s.getConnContext(context.Background(), ip)
+}
+
+// getConnContext is getConn for a caller that must not wait on a hung host:
+// closing the connection is what unblocks the SSH library, which takes no context.
+func (s *Scanner) getConnContext(ctx context.Context, ip net.IP) (*ssh.Client, error) {
 	addr := fmt.Sprintf("%s:22", ip)
 
 	s.connMu.Lock()
@@ -57,12 +64,18 @@ func (s *Scanner) getConn(ip net.IP) (*ssh.Client, error) {
 
 	if c, ok := s.connPool[addr]; ok {
 		// Probe with a lightweight no-op to confirm the connection is still alive
-		if _, _, err := c.SendRequest("keepalive@openssh.com", true, nil); err == nil {
+		stop := context.AfterFunc(ctx, func() { _ = c.Close() })
+		_, _, err := c.SendRequest("keepalive@openssh.com", true, nil)
+		if stop() && err == nil {
 			return c, nil
 		}
 		// Stale connection - discard and re-dial below
 		_ = c.Close()
 		delete(s.connPool, addr)
+	}
+
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 
 	// One Scanner dials every Proxmox host, but the trusted key types are a
@@ -71,12 +84,29 @@ func (s *Scanner) getConn(ip net.IP) (*ssh.Client, error) {
 	cfg := *s.sshConfig
 	cfg.HostKeyAlgorithms = sshutil.HostKeyAlgorithms(addr)
 
-	c, err := ssh.Dial("tcp", addr, &cfg)
+	c, err := dialContext(ctx, addr, &cfg)
 	if err != nil {
 		return nil, fmt.Errorf("ssh dial %s: %w", addr, err)
 	}
 	s.connPool[addr] = c
 	return c, nil
+}
+
+func dialContext(ctx context.Context, addr string, cfg *ssh.ClientConfig) (*ssh.Client, error) {
+	conn, err := (&net.Dialer{Timeout: cfg.Timeout}).DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	sshConn, channels, requests, err := ssh.NewClientConn(conn, addr, cfg)
+	if !stop() && err == nil {
+		err = ctx.Err()
+	}
+	if err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	return ssh.NewClient(sshConn, channels, requests), nil
 }
 
 // Close releases all pooled SSH connections. Call when the Scanner is done.
@@ -472,16 +502,24 @@ func knownHostsCallback(insecure bool) ssh.HostKeyCallback {
 	}
 }
 
+// stopTimeout bounds one VM stop, connecting included.
+var stopTimeout = time.Minute
+
 // StopVM sends a graceful shutdown command to a Proxmox VM via SSH.
 func (s *Scanner) StopVM(ctx context.Context, vmid int, nodeIP net.IP) error {
-	client, err := s.getConn(nodeIP)
+	ctx, cancel := context.WithTimeout(ctx, stopTimeout)
+	defer cancel()
+
+	client, err := s.getConnContext(ctx, nodeIP)
 	if err != nil {
-		return fmt.Errorf("SSH connect to %s: %w", nodeIP, err)
+		return fmt.Errorf("SSH connect to %s: %w", nodeIP, cmp.Or(ctx.Err(), err))
 	}
+	stop := context.AfterFunc(ctx, func() { _ = client.Close() })
+	defer stop()
 
 	session, err := client.NewSession()
 	if err != nil {
-		return fmt.Errorf("SSH session to %s: %w", nodeIP, err)
+		return fmt.Errorf("SSH session to %s: %w", nodeIP, cmp.Or(ctx.Err(), err))
 	}
 	defer func() { _ = session.Close() }()
 
@@ -491,6 +529,10 @@ func (s *Scanner) StopVM(ctx context.Context, vmid int, nodeIP net.IP) error {
 	}
 	cmd := fmt.Sprintf("qm stop %d", vmid)
 	if err := session.Run(cmd); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return fmt.Errorf("qm stop %d: gave up waiting for %s, the command may still be running there; "+
+				"check with `qm status %d`: %w", vmid, nodeIP, vmid, ctxErr)
+		}
 		return fmt.Errorf("qm stop %d: %w", vmid, err)
 	}
 	return nil
