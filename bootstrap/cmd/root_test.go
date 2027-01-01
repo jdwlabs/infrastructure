@@ -316,7 +316,7 @@ func TestInfraDestroyCmd(t *testing.T) {
 		flag := cmd.Flags().Lookup("force")
 		require.NotNil(t, flag)
 		assert.Equal(t, "false", flag.DefValue)
-		assert.Equal(t, "Force mode (bypass safety checks, no refresh)", flag.Usage)
+		assert.Equal(t, "Skip the confirmation and graceful VM stop, and do not refresh", flag.Usage)
 	})
 
 	t.Run("graceful flag is registered", func(t *testing.T) {
