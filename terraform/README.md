@@ -247,10 +247,11 @@ window does not let Terraform finish: Windows ends the processes a few seconds
 later, which can leave the lock held and the state behind.
 
 If `reconcile` (also part of `up`) cannot refresh the kubeconfig from the first
-control plane, it stops and leaves the bootstrap record as it is. It clears the
-record and bootstraps anew only if you answer `y` to the rebuild question, which
-is right for recreated VMs and wrong for a short outage. `--auto-approve` does
-not answer it and stops the run instead.
+control plane, it stops with the error and leaves the bootstrap record as it is.
+Only when no recorded control plane serves the Kubernetes API or answers for its
+etcd members does it ask whether to rebuild: answer `y` for recreated VMs, not
+for a short outage. `--auto-approve` does not answer it and stops the run
+instead.
 
 The quorum check runs again after the question, before the first node is
 removed, and before each control plane.
