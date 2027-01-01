@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/jdwlabs/infrastructure/bootstrap/internal/kubectl"
 	"github.com/jdwlabs/infrastructure/bootstrap/internal/state"
@@ -34,6 +35,7 @@ func TestReconcile_UnreachableAPIKeepsTheRecord(t *testing.T) {
 			c := newLiveCluster(t)
 			c.breakTool(t, "kubectl")
 			c.breakTool(t, "talosctl")
+			c.talos.dead = "127.0.0.10"
 			c.app.Cfg.AutoApprove = tt.autoApprove
 			answerPrompts(t, tt.answer)
 			before := c.state(t)
@@ -52,6 +54,50 @@ func TestReconcile_UnreachableAPIKeepsTheRecord(t *testing.T) {
 			assert.True(t, deployed.BootstrapCompleted)
 			assert.Len(t, deployed.ControlPlanes, 1)
 			assert.Len(t, deployed.Workers, 2)
+		})
+	}
+}
+
+// The client failing says nothing about a control plane that still answers.
+func TestReconcile_NoRebuildWhileAControlPlaneAnswers(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		arrange func(t *testing.T, c *liveCluster)
+		cause   string
+	}{
+		{name: "its Kubernetes port", cause: "failed to create talos client", arrange: func(t *testing.T, c *liveCluster) {
+			c.talos.dead = "127.0.0.10"
+			listener, err := net.Listen("tcp", "127.0.0.10:6443")
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = listener.Close() })
+		}},
+		{name: "its etcd members", cause: "connection refused", arrange: func(*testing.T, *liveCluster) {}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := newLiveCluster(t)
+			c.breakTool(t, "kubectl")
+			c.breakTool(t, "talosctl")
+			c.app.Cfg.AutoApprove = false
+			answerPrompts(t, "y")
+			tt.arrange(t, c)
+			before := c.state(t)
+			mgr := state.NewManager(c.app.Cfg, c.app.Logger)
+			desired, err := mgr.LoadDesiredState(context.Background())
+			require.NoError(t, err)
+			deployed, err := mgr.LoadDeployedState(context.Background())
+			require.NoError(t, err)
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+
+			err = c.app.executePlan(ctx, &types.ReconcilePlan{}, desired, deployed,
+				map[types.VMID]*types.LiveNode{200: {VMID: 200, IP: net.ParseIP("127.0.0.10")}},
+				mgr, nil, talos.NewClient(c.app.Cfg), kubectl.NewClient(c.app.Logger))
+
+			assert.ErrorContains(t, err, "no rebuild is offered")
+			assert.ErrorContains(t, err, tt.cause, "the real error is not shown")
+			assert.NotContains(t, c.console.String(), "Clear the bootstrap record")
+			assert.Equal(t, before, c.state(t))
+			assert.Len(t, deployed.ControlPlanes, 1)
 		})
 	}
 }
