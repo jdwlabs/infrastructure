@@ -2,7 +2,9 @@ package app
 
 import (
 	"context"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/jdwlabs/infrastructure/bootstrap/internal/types"
 	"github.com/stretchr/testify/assert"
@@ -188,4 +190,59 @@ func TestRunDown_IdentityRefusalPrintsNoRecoverySteps(t *testing.T) {
 	require.ErrorContains(t, c.app.RunDown(context.Background(), false, false), "no node was drained")
 
 	assert.NotContains(t, c.console.String(), "HOW TO RECOVER")
+}
+
+func TestRunUp_FailedApplyAfterRemovalPrintsRecoverySteps(t *testing.T) {
+	c := newLiveCluster(t)
+	c.planUp(t, worker1Address)
+	c.set(t, "apply-fails", "")
+
+	require.Error(t, c.app.RunUp(context.Background(), false))
+
+	out := c.console.String()
+	assert.Contains(t, out, "VMID 301 (127.0.0.21, Kubernetes node worker-1)")
+	assert.Contains(t, out, "talops up")
+	assert.Contains(t, out, "qm start 301")
+	assert.NotContains(t, out, "uncordon")
+}
+
+func TestRunUp_FailedDrainPrintsRecoverySteps(t *testing.T) {
+	c := newLiveCluster(t)
+	c.planUp(t, worker1Address)
+	c.failDrains(t)
+
+	require.Error(t, c.app.RunUp(context.Background(), false))
+
+	assert.Contains(t, c.console.String(), "kubectl --context test uncordon worker-1")
+}
+
+func TestReconcile_FailedRemovalPrintsRecoverySteps(t *testing.T) {
+	c := newLiveCluster(t)
+	c.failDrains(t)
+
+	require.Error(t, c.reconcileRemoval(t, context.Background(), 202))
+
+	assert.Contains(t, c.console.String(), "kubectl --context test uncordon cp-2")
+}
+
+// A silent machine is taken out of the cluster, which must not read as wiped.
+func TestRunUp_RecoveryStepsTellResetFromNotReset(t *testing.T) {
+	c := newLiveCluster(t)
+	c.withoutWorkers(t)
+	c.talos.machines = map[string]string{"127.0.0.20": ""}
+	c.planUp(t, worker0Address, worker1Address)
+	c.set(t, "apply-fails", "")
+	saved := applyRetryDelay
+	applyRetryDelay = time.Millisecond
+	t.Cleanup(func() { applyRetryDelay = saved })
+
+	require.Error(t, c.app.RunUp(context.Background(), false))
+
+	out := c.console.String()
+	_, notReset, ok := strings.Cut(out, "Taken out of the cluster but NOT reset:")
+	require.True(t, ok, out)
+	reset, _, _ := strings.Cut(out[strings.Index(out, "Already reset"):], "Taken out")
+	assert.Contains(t, notReset, "VMID 300")
+	assert.Contains(t, reset, "VMID 301")
+	assert.NotContains(t, reset, "VMID 300")
 }
