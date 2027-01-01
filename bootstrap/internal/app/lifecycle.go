@@ -334,9 +334,10 @@ func (app *App) removeDepartingNodes(
 }
 
 // removeNodeFromCluster handles the graceful removal of a single node: drain, etcd member
-// removal (for CPs), K8s node deletion, and Talos reset. Errors are logged as warnings
-// since the machine is leaving regardless, except a failed etcd member removal: resetting
-// or destroying a current member can cost the cluster its quorum.
+// removal (for CPs), K8s node deletion, and Talos reset. A failed drain stops it, unless
+// the operator allows that, as does a failed etcd member removal: resetting or destroying
+// a current member can cost the cluster its quorum. Other errors are logged as warnings
+// since the machine is leaving regardless.
 func (app *App) removeNodeFromCluster(
 	ctx context.Context,
 	k8sClient *kubectl.Client,
@@ -346,17 +347,20 @@ func (app *App) removeNodeFromCluster(
 	healthyEndpoint net.IP, // non-nil for CPs: another CP to query for etcd ops
 	etcdMember bool,
 ) error {
-	nodeName, err := k8sClient.GetNodeNameByIP(ctx, nodeIP)
-	if err != nil {
-		app.Logger.Warn("failed to get node name", zap.Int("vmid", int(vmid)), zap.Error(err))
-	} else {
-		if err := k8sClient.DrainNode(ctx, nodeName); err != nil {
-			app.Logger.Warn("failed to drain node", zap.String("node", nodeName), zap.Error(err))
-		}
+	nodeName, drainErr := k8sClient.GetNodeNameByIP(ctx, nodeIP)
+	if drainErr == nil {
+		drainErr = k8sClient.DrainNode(ctx, nodeName)
 	}
 
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("removal of VMID %d interrupted: %w", vmid, err)
+	}
+	if drainErr != nil {
+		if !app.Cfg.AllowFailedDrain {
+			return fmt.Errorf("drain VMID %d: %w; the node is not removed and may be left cordoned. "+
+				"To remove it undrained, pass --allow-failed-drain", vmid, drainErr)
+		}
+		app.Logger.Warn("removing an undrained node", zap.Int("vmid", int(vmid)), zap.Error(drainErr))
 	}
 
 	// Remove from etcd before deleting from K8s (control planes only)
@@ -514,10 +518,17 @@ func (app *App) RunDown(ctx context.Context, skipDrain, force bool) error {
 			len(deployed.ControlPlanes) > 0 || len(deployed.Workers) > 0,
 	}
 	if !skipDrain {
-		opts.beforeDestroy = func(ctx context.Context) {
-			if err := app.drainAllNodes(ctx); err != nil {
-				app.Logger.Warn("drain failed; continuing with destroy", zap.Error(err))
+		opts.beforeDestroy = func(ctx context.Context) error {
+			err := app.drainAllNodes(ctx)
+			if err == nil || ctx.Err() != nil {
+				return nil
 			}
+			if !app.Cfg.AllowFailedDrain {
+				return fmt.Errorf("%w; nothing was destroyed, but nodes may be left cordoned. "+
+					"To destroy anyway, pass --allow-failed-drain", err)
+			}
+			app.Logger.Warn("drain failed; continuing with destroy", zap.Error(err))
+			return nil
 		}
 	}
 

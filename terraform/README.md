@@ -252,6 +252,14 @@ record and bootstraps anew only if you answer `y` to the rebuild question, which
 is right for recreated VMs and wrong for a short outage. `--auto-approve` does
 not answer it and stops the run instead.
 
+A node whose drain fails, or cannot be attempted, stops `up`, `down` and
+`reconcile` before it is reset or destroyed. Nodes may be left cordoned
+(`kubectl uncordon <node>`), and nodes removed earlier in the run stay removed.
+`--allow-failed-drain` carries on regardless; `--force` and `--auto-approve` do
+not imply it. Draining every node for `down` can fail on a PodDisruptionBudget,
+such as Longhorn's on the last replica: `down` then needs `--allow-failed-drain`,
+or `--skip-drain` to drain nothing.
+
 `talops down` and `talops up` both plan before they touch a node. If Terraform
 refuses the plan, or you decline it, no node is drained or reset. `up` removes
 only nodes whose VMs the plan deletes and lists them before asking. It stops

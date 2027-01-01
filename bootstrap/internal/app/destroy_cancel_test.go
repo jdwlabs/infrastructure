@@ -16,7 +16,7 @@ func TestDestroyCancelledBeforeTheApplySaysNothingWasDestroyed(t *testing.T) {
 	destroyed, err := c.app.destroyInfra(ctx, c.app.Cfg.TerraformDir, destroyOptions{
 		graceful:      true,
 		targets:       talosNodeTargets,
-		beforeDestroy: func(context.Context) { cancel() },
+		beforeDestroy: func(context.Context) error { cancel(); return nil },
 	})
 
 	assert.False(t, destroyed)
