@@ -641,12 +641,19 @@ func (app *App) executePlan(
 
 			cpIP := deployed.ControlPlanes[0].IP
 			if fetchErr := kubeconfigMgr.FetchAndMerge(ctx, cpIP, cfg.ClusterName, cfg.ControlPlaneEndpoint); fetchErr != nil {
-				// This is what recreated VMs look like, but also a short outage, and
-				// clearing the record of a running cluster cannot be undone here.
-				if !app.confirmRebuild(ctx, cpIP) {
-					return fmt.Errorf("control plane %s is unreachable, the bootstrap record is unchanged; "+
-						"retry once it answers, or, if its VMs were recreated, run `talops reconcile` without "+
-						"--auto-approve and confirm the rebuild: %w", cpIP, fetchErr)
+				// This is what recreated VMs look like, but also a short outage or
+				// a broken client, and clearing the record of a running cluster
+				// cannot be undone here.
+				app.Logger.Warn("kubeconfig refresh failed",
+					zap.String("ip", cpIP.String()), zap.Error(fetchErr))
+				if answering := app.answeringControlPlane(ctx, app.removalAPI(talosClient), deployed.ControlPlanes); answering != nil {
+					return fmt.Errorf("refresh kubeconfig from %s: the bootstrap record is unchanged, and no rebuild "+
+						"is offered because control plane %s answers: %w", cpIP, answering, fetchErr)
+				}
+				if !app.confirmRebuild(ctx) {
+					return fmt.Errorf("no recorded control plane answers, the bootstrap record is unchanged; "+
+						"retry once one does, or, if the VMs were recreated, run `talops reconcile` without "+
+						"--auto-approve and confirm the rebuild: %w", fetchErr)
 				}
 
 				// Preserve audit trail before clearing state
@@ -1098,14 +1105,33 @@ func (app *App) executePlan(
 	return nil
 }
 
+// answeringControlPlane returns the first recorded control plane that serves the
+// Kubernetes API or answers for its etcd members, or nil. The Talos port alone
+// says nothing: a recreated VM listens on it too.
+func (app *App) answeringControlPlane(ctx context.Context, nodes removalTalos, recorded []types.NodeState) net.IP {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	dialer := net.Dialer{Timeout: 5 * time.Second}
+	for _, cp := range recorded {
+		if conn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(cp.IP.String(), "6443")); err == nil {
+			_ = conn.Close()
+			return cp.IP
+		}
+		if _, err := nodes.GetEtcdMembers(ctx, cp.IP); err == nil {
+			return cp.IP
+		}
+	}
+	return nil
+}
+
 // confirmRebuild asks whether to forget the recorded cluster and bootstrap a new
 // one. --auto-approve does not answer it.
-func (app *App) confirmRebuild(ctx context.Context, cpIP net.IP) bool {
+func (app *App) confirmRebuild(ctx context.Context) bool {
 	if ctx.Err() != nil || app.Cfg.AutoApprove {
 		return false
 	}
-	return app.PromptConfirm(fmt.Sprintf("\nControl plane %s is unreachable. Clear the bootstrap record of cluster %q "+
-		"and bootstrap it anew? Only for recreated VMs. [y/N]: ", cpIP, app.Cfg.ClusterName))
+	return app.PromptConfirm(fmt.Sprintf("\nNo recorded control plane answers. Clear the bootstrap record of cluster %q "+
+		"and bootstrap it anew? Only for recreated VMs. [y/N]: ", app.Cfg.ClusterName))
 }
 
 // updateHAProxy regenerates and pushes the HAPRoxy config for the current

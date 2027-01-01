@@ -234,6 +234,7 @@ func TestReconcile_FailedRecoveryKeepsTheRecord(t *testing.T) {
 	// A control plane whose APIs don't answer, and a confirmed rebuild.
 	c.breakTool(t, "kubectl")
 	c.breakTool(t, "talosctl")
+	c.talos.dead = "127.0.0.10"
 	c.app.Cfg.AutoApprove = false
 	answerPrompts(t, "y")
 
