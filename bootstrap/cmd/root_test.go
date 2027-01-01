@@ -542,3 +542,15 @@ func TestCommandExecutionFlow(t *testing.T) {
 		assert.Contains(t, output, "test-version-123")
 	})
 }
+
+func TestDrainTimeoutFlag(t *testing.T) {
+	for name, build := range map[string]func(*app.App) *cobra.Command{
+		"up": upCmd, "down": downCmd, "reconcile": reconcileCmd,
+	} {
+		t.Run(name, func(t *testing.T) {
+			flag := build(setupTestApp(t)).Flags().Lookup("drain-timeout")
+			require.NotNil(t, flag)
+			assert.Equal(t, "5m0s", flag.DefValue)
+		})
+	}
+}

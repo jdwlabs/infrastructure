@@ -242,6 +242,8 @@ type Config struct {
 	DestroyUnrecordedVMs bool
 	// AllowFailedDrain lets a node be removed or destroyed although its drain failed.
 	AllowFailedDrain bool
+	// DrainTimeout limits each drain. Zero means the default.
+	DrainTimeout time.Duration
 	// ClearRecord makes `down` only clear the record of a cluster whose VMs are gone.
 	ClearRecord bool
 
