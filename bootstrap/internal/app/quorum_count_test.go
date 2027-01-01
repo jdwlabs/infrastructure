@@ -112,3 +112,24 @@ func TestRemoval_UnknownMemberIsNamedAsTalosctlReadsIt(t *testing.T) {
 	require.ErrorContains(t, err, "327e88294e54db55 (talos-old)")
 	require.ErrorContains(t, err, "never one that")
 }
+
+// 201 answers as the member listed at the address 202 is recorded with, and 202
+// is off: removing 201 would take one of two members.
+func TestRemoval_LeavingServerThatIsAMemberElsewhereIsRefused(t *testing.T) {
+	for name, members := range map[string][]string{
+		"nothing listed at its address": {"127.0.0.10", "127.0.0.12"},
+		"another listed at its address": {"127.0.0.10", "127.0.0.11", "127.0.0.12"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newLiveCluster(t)
+			c.talos.members = etcdMembers(members...)
+			c.talos.answersAs = map[string]uint64{"127.0.0.11": 12}
+			c.talos.silent = []string{"127.0.0.12"}
+
+			_, err := checkControlPlaneRemoval(context.Background(), c.talos,
+				threeControlPlanes("127.0.0.10", "127.0.0.11", "127.0.0.12"), []types.VMID{201}, nil)
+
+			require.ErrorContains(t, err, "VMID 201, recorded at 127.0.0.11, answers as etcd member 000000000000000c")
+		})
+	}
+}

@@ -99,12 +99,10 @@ func checkControlPlaneRemoval(
 		return controlPlaneRemoval{}, fmt.Errorf("quorum safety check failed: "+format, args...)
 	}
 
-	var staying, leaving []types.NodeState
+	var staying []types.NodeState
 	for _, cp := range recorded {
 		switch {
-		case slices.Contains(departing, cp.VMID):
-			leaving = append(leaving, cp)
-		case !slices.Contains(replaced, cp.VMID):
+		case !slices.Contains(departing, cp.VMID) && !slices.Contains(replaced, cp.VMID):
 			staying = append(staying, cp)
 		}
 	}
@@ -197,23 +195,27 @@ func checkControlPlaneRemoval(
 			strings.Join(unknown, ", "), removal.endpoint)
 	}
 
+	// One that leaves or is replaced is no member only if none is listed at its
+	// address and it does not answer as a listed one. Every member has a record,
+	// checked above.
 	removal.gone = make(map[types.VMID]bool)
-	for _, cp := range leaving {
-		if _, ok := talos.FindEtcdMember(members, cp.IP); !ok {
-			removal.gone[cp.VMID] = true
-		}
-	}
-	// A replaced one is no member only if none is listed at its address and it
-	// does not answer as a listed one. Every member has a record, checked above.
 	for _, cp := range recorded {
-		if !slices.Contains(replaced, cp.VMID) || cp.IP == nil {
+		isLeaving := slices.Contains(departing, cp.VMID)
+		if (!isLeaving && !slices.Contains(replaced, cp.VMID)) || cp.IP == nil {
 			continue
 		}
-		_, listedThere := talos.FindEtcdMember(members, cp.IP)
+		atAddress, listedThere := talos.FindEtcdMember(members, cp.IP)
 		status, answers := statuses[cp.VMID]
 		answersAsMember := answers && slices.ContainsFunc(members, func(member talos.EtcdMember) bool {
 			return member.ID == status.MemberID
 		})
+		// Removal takes the member listed at the address, so that one must be
+		// the one the server says it is.
+		if isLeaving && answersAsMember && (!listedThere || atAddress.ID != status.MemberID) {
+			return refuse("VMID %d, recorded at %s, answers as etcd member %s, which is listed at another address; "+
+				"correct the record or the member's address and run again",
+				cp.VMID, cp.IP, etcdres.FormatMemberID(status.MemberID))
+		}
 		if !listedThere && !answersAsMember {
 			removal.gone[cp.VMID] = true
 		}
