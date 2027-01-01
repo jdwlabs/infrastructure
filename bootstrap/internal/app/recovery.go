@@ -18,43 +18,80 @@ func (app *App) qmCommand(verb string, vm stateVM) string {
 	return fmt.Sprintf("qm %s %d    (on Proxmox host %s)", verb, vm.id, vm.node)
 }
 
-// printDestroyRecovery is what to do after a destroy of the Talos VMs stops once
-// nodes may be drained or VMs powered off. nodeNames holds the Kubernetes nodes
-// the run drained, by VMID; drained is false when it drained none.
-func (app *App) printDestroyRecovery(vms []stateVM, drained bool, nodeNames map[types.VMID]string) {
-	if len(vms) == 0 {
+// destroyProgress is how far a confirmed destroy of the Talos VMs got.
+type destroyProgress struct {
+	vms []stateVM
+	// drained holds the Kubernetes nodes the run set out to drain, by VMID.
+	drained map[types.VMID]string
+	// poweredOff and applying: VMs were told to stop; Terraform was started.
+	poweredOff, applying bool
+}
+
+// printDestroyRecovery is what to do after a destroy stops. It speaks only of
+// what the run had got to.
+func (app *App) printDestroyRecovery(at destroyProgress, opts destroyOptions) {
+	drained := len(at.drained) > 0
+	if len(at.vms) == 0 || (!drained && !at.poweredOff && !at.applying) {
 		return
 	}
 	w := app.Session.Console
 	line := func(format string, args ...any) { _, _ = fmt.Fprintf(w, format+"\n", args...) }
 
 	line("\nHOW TO RECOVER")
-	state := "VMs may be powered off"
-	if drained {
-		state = "Nodes may be cordoned, VMs may be powered off"
-	}
-	line("%s, and Terraform may have destroyed some of them. The bootstrap record is unchanged.", state)
-	line("\nVMs:")
-	for _, vm := range vms {
-		name := vm.name
-		if node := nodeNames[types.VMID(vm.id)]; node != "" {
-			name += ", Kubernetes node " + node
+	switch {
+	case at.applying:
+		state := "VMs may be powered off"
+		if drained {
+			state = "Nodes may be cordoned, VMs may be powered off"
 		}
-		line("  VMID %d on %s (%s)", vm.id, vm.node, strings.TrimPrefix(name, ", "))
+		line("%s, and Terraform may have destroyed some of them. The bootstrap record is unchanged.", state)
+	case at.poweredOff:
+		line("VMs may be powered off. Nothing was destroyed, and the bootstrap record is unchanged.")
+	default:
+		line("Nodes may be cordoned. No VM was powered off or destroyed.")
 	}
 
-	line("\nTo keep the cluster, see which VMs still exist and start those:")
-	for _, vm := range vms {
-		line("  %s", app.qmCommand("status", vm))
-		line("  %s", app.qmCommand("start", vm))
+	if at.applying || at.poweredOff {
+		line("\nVMs:")
+		for _, vm := range at.vms {
+			name := vm.name
+			if node := at.drained[types.VMID(vm.id)]; node != "" {
+				name += ", Kubernetes node " + node
+			}
+			line("  VMID %d on %s (%s)", vm.id, vm.node, strings.TrimPrefix(name, ", "))
+		}
+		line("\nTo keep the cluster, see which VMs still exist and start those:")
+		for _, vm := range at.vms {
+			line("  %s", app.qmCommand("status", vm))
+			line("  %s", app.qmCommand("start", vm))
+		}
 	}
 	if drained {
-		app.printUncordon(w, sortedNodeNames(nodeNames))
+		app.printUncordon(w, sortedNodeNames(at.drained))
 	}
-	line("\nTo finish the teardown instead (a destroyed VM cannot be started again):")
-	line("  talops down --skip-drain")
-	line("\nIf every VM above is confirmed gone but a cluster is still recorded:")
-	line("  talops down --clear-record")
+
+	command := opts.again
+	if opts.allowUnrecorded {
+		command += " --destroy-unrecorded-vms"
+	}
+	switch {
+	case !at.applying && !at.poweredOff:
+		line("\nTo finish the teardown instead, run it again:")
+		line("  %s", command)
+		line("If a drain fails again, --allow-failed-drain goes on past it and --skip-drain drains nothing.")
+		return
+	case opts.drains:
+		// Nodes whose VMs are off or gone cannot be drained.
+		command += " --skip-drain"
+		line("\nTo finish the teardown instead (a destroyed VM cannot be started again):")
+	default:
+		line("\nTo finish the destroy instead (a destroyed VM cannot be started again):")
+	}
+	line("  %s", command)
+	if at.applying {
+		line("\nIf every VM above is confirmed gone but a cluster is still recorded:")
+		line("  talops down --clear-record")
+	}
 }
 
 // printUncordon says how to let drained nodes take work again. Without a name
