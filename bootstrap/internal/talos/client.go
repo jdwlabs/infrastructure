@@ -127,6 +127,64 @@ func (c *Client) ApplyConfig(ctx context.Context, ip net.IP, configPath string, 
 	return nil
 }
 
+// DryRunConfig asks a running node what applying the config would take. It
+// changes nothing there.
+func (c *Client) DryRunConfig(ctx context.Context, ip net.IP, configPath string) (reboot bool, err error) {
+	resp, err := c.applyConfiguration(ctx, ip, configPath, machine.ApplyConfigurationRequest_AUTO, true)
+	if err != nil {
+		return false, err
+	}
+	if len(resp.Messages) == 0 {
+		return false, errors.New("no answer to the dry run")
+	}
+	// Deprecated as something to ask for, but releases that still reboot for some
+	// changes answer with it.
+	return resp.Messages[0].Mode == machine.ApplyConfigurationRequest_REBOOT, nil //nolint:staticcheck
+}
+
+// ApplyRunningConfig applies a config to a running node. Without reboot the node
+// refuses one that needs it, so that none happens unannounced.
+func (c *Client) ApplyRunningConfig(ctx context.Context, ip net.IP, configPath string, reboot bool) error {
+	mode := machine.ApplyConfigurationRequest_NO_REBOOT
+	if reboot {
+		mode = machine.ApplyConfigurationRequest_AUTO
+	}
+	resp, err := c.applyConfiguration(ctx, ip, configPath, mode, false)
+	if err != nil {
+		return err
+	}
+	if c.logger != nil && len(resp.Messages) > 0 {
+		for _, warning := range resp.Messages[0].Warnings {
+			c.logger.Warn("talos apply-config warning", zap.String("reason", warning))
+		}
+	}
+	return nil
+}
+
+func (c *Client) applyConfiguration(
+	ctx context.Context,
+	ip net.IP,
+	configPath string,
+	mode machine.ApplyConfigurationRequest_Mode,
+	dryRun bool,
+) (*machine.ApplyConfigurationResponse, error) {
+	data, err := os.ReadFile(configPath)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read config file: %w", err)
+	}
+	tc, err := c.getClient(ctx, ip, false)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create talos client: %w", err)
+	}
+	defer func() { _ = tc.Close() }()
+
+	resp, err := tc.ApplyConfiguration(ctx, &machine.ApplyConfigurationRequest{Data: data, Mode: mode, DryRun: dryRun})
+	if err != nil {
+		return nil, fmt.Errorf("failed to apply configuration: %w", err)
+	}
+	return resp, nil
+}
+
 // sleepCtx sleeps for the given duration, returning early if ctx is cancelled.
 func sleepCtx(ctx context.Context, d time.Duration) error {
 	select {

@@ -174,23 +174,32 @@ func (c *Client) listNodes(ctx context.Context) ([]listedNode, error) {
 
 // NodeSystemUUIDs maps each listed node to the system UUID its machine reports.
 func (c *Client) NodeSystemUUIDs(ctx context.Context) (map[string]string, error) {
+	return c.nodeInfo(ctx, "UUID:.status.nodeInfo.systemUUID")
+}
+
+// NodeBootIDs maps each listed node to the ID of the boot it last reported.
+func (c *Client) NodeBootIDs(ctx context.Context) (map[string]string, error) {
+	return c.nodeInfo(ctx, "BOOT:.status.nodeInfo.bootID")
+}
+
+func (c *Client) nodeInfo(ctx context.Context, column string) (map[string]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	args := []string{"get", "nodes", "--no-headers", "-o",
-		"custom-columns=NAME:.metadata.name,UUID:.status.nodeInfo.systemUUID"}
+		"custom-columns=NAME:.metadata.name," + column}
 	ac, cmd := c.auditedCommand(ctx, args...)
 	output, err := stdoutOutput(ac, cmd)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", c.cmdString(args...), err)
 	}
-	uuids := make(map[string]string)
+	values := make(map[string]string)
 	for _, line := range strings.Split(string(output), "\n") {
 		if fields := strings.Fields(line); len(fields) == 2 {
 			// kubectl prints <none> for a field the node does not have.
-			uuids[fields[0]] = strings.TrimPrefix(fields[1], "<none>")
+			values[fields[0]] = strings.TrimPrefix(fields[1], "<none>")
 		}
 	}
-	return uuids, nil
+	return values, nil
 }
 
 // DefaultDrainTimeout is how long a drain waits for pods to leave.

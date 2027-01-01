@@ -83,10 +83,14 @@ const fakeKubectl = `#!/bin/sh
 here=$(dirname "$0")
 echo "kubectl $*" >> "$here/calls"
 case "$*" in
+*bootID*)
+	for n in cp-0 cp-1 cp-2 cp-3 cp-4 worker-0 worker-1; do echo "$n $(cat "$here/boot-$n" 2>/dev/null || echo first)"; done
+	;;
 *systemUUID*)
 	for n in cp-0 cp-1 cp-2 cp-3 cp-4 worker-0 worker-1; do echo "$n uuid-$n"; done
 	;;
 *"get nodes"*)
+	if [ -f "$here/nodes" ]; then cat "$here/nodes"; exit; fi
 	echo "cp-0 Ready control-plane 1d v1.36.0 127.0.0.10 <none> Talos"
 	echo "cp-1 Ready control-plane 1d v1.36.0 127.0.0.11 <none> Talos"
 	echo "cp-2 Ready control-plane 1d v1.36.0 127.0.0.12 <none> Talos"
@@ -123,6 +127,18 @@ type fakeTalos struct {
 	resetErr error
 	// removalsBeforeErr is how many removals succeed before removeMemberErr.
 	removalsBeforeErr int
+
+	// reboots names the addresses whose new config takes a reboot, and stuck
+	// those that never report the new boot.
+	reboots, stuck []string
+	// unready says which addresses Talos calls not ready.
+	unready func(address string) bool
+	// alarms is what etcd reports at an address.
+	alarms map[string]string
+	// applyErr fails every config sent to a running node.
+	applyErr error
+	// afterDryRun runs once a node has been asked what a config takes.
+	afterDryRun func()
 	// movesAfterSend has another machine take the address once a blank one has
 	// been sent its config, which the next attempt then finds.
 	movesAfterSend bool
@@ -168,7 +184,11 @@ func (f *fakeTalos) GetEtcdStatus(ctx context.Context, ip net.IP) (talos.EtcdSta
 	if other, ok := f.answersAs[ip.String()]; ok {
 		id = other
 	}
-	return talos.EtcdStatus{MemberID: id, Leader: 1}, nil
+	status := talos.EtcdStatus{MemberID: id, Leader: 1}
+	if alarm := f.alarms[ip.String()]; alarm != "" {
+		status.Errors = []string{alarm}
+	}
+	return status, nil
 }
 
 // memberID is the etcd member ID of the control plane at ip.
@@ -246,6 +266,30 @@ func (f *fakeTalos) ApplyConfig(_ context.Context, ip net.IP, _ string, _ bool) 
 	return nil
 }
 
+func (f *fakeTalos) DryRunConfig(_ context.Context, ip net.IP, _ string) (bool, error) {
+	f.record("talos dry-run " + ip.String())
+	if f.afterDryRun != nil {
+		f.afterDryRun()
+	}
+	return slices.Contains(f.reboots, ip.String()), nil
+}
+
+func (f *fakeTalos) ApplyRunningConfig(_ context.Context, ip net.IP, _ string, reboot bool) error {
+	f.record(fmt.Sprintf("talos apply %s reboot=%v", ip, reboot))
+	if f.applyErr == nil && reboot && !slices.Contains(f.stuck, ip.String()) {
+		boot := filepath.Join(filepath.Dir(f.calls), "boot-"+machineNames[ip.String()])
+		return os.WriteFile(boot, []byte("second"), 0600)
+	}
+	return f.applyErr
+}
+
+func (f *fakeTalos) MachineReady(_ context.Context, ip net.IP) error {
+	if f.unready != nil && f.unready(ip.String()) {
+		return errors.New("not ready")
+	}
+	return nil
+}
+
 // errApplied stops a run once the stand-in has taken a config.
 var errApplied = errors.New("config taken by the stand-in")
 
@@ -292,8 +336,17 @@ type liveCluster struct {
 	talos     *fakeTalos
 }
 
+// quickGates runs the waits for a reconfigured node without sleeping.
+func quickGates(t *testing.T) {
+	t.Helper()
+	timeout, poll, settle := nodeBackTimeout, nodeBackPoll, configSettle
+	nodeBackTimeout, nodeBackPoll, configSettle = 500*time.Millisecond, 5*time.Millisecond, 5*time.Millisecond
+	t.Cleanup(func() { nodeBackTimeout, nodeBackPoll, configSettle = timeout, poll, settle })
+}
+
 func newLiveCluster(t *testing.T) *liveCluster {
 	t.Helper()
+	quickGates(t)
 	if runtime.GOOS == "windows" {
 		t.Skip("the stand-in binaries are shell scripts")
 	}

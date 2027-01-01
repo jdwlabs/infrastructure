@@ -48,7 +48,21 @@ func (app *App) DisplayPlanTo(plan *types.ReconcilePlan, w io.Writer) {
 		box.Item("-", fmt.Sprintf("Remove %d worker(s): %v", len(plan.RemoveWorkers), plan.RemoveWorkers))
 	}
 	if len(plan.UpdateConfigs) > 0 {
-		box.Item("~", fmt.Sprintf("Update %d node config(s): %v", len(plan.UpdateConfigs), plan.UpdateConfigs))
+		box.Item("~", fmt.Sprintf("Update %d node config(s), one at a time, workers first: %v",
+			len(plan.UpdateConfigs), plan.UpdateConfigs))
+		if plan.Reboots != nil {
+			var reboots []types.VMID
+			for _, vmid := range plan.UpdateConfigs {
+				if plan.Reboots[vmid] {
+					reboots = append(reboots, vmid)
+				}
+			}
+			if len(reboots) == 0 {
+				box.Item("~", "No node reboots for its new config")
+			} else {
+				box.Item("!", fmt.Sprintf("Drained and REBOOTED: %v", reboots))
+			}
+		}
 	}
 	if len(plan.NoOp) > 0 {
 		box.Item("=", fmt.Sprintf("%d node(s) unchanged", len(plan.NoOp)))
