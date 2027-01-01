@@ -130,7 +130,11 @@ func TestRunUp_ReplacingTheDeadControlPlaneIsAllowed(t *testing.T) {
 	calls := c.calls(t)
 	assert.NotEqual(t, -1, firstCall(calls, "terraform apply"))
 	assert.Equal(t, -1, firstCall(calls, "talos reset"))
-	assert.Contains(t, c.console.String(), "Their etcd members are not removed")
+	out := c.console.String()
+	assert.Contains(t, out, "Their etcd members are not removed")
+	assert.Contains(t, out, "old etcd member 000000000000000c")
+	assert.Contains(t, out, "apply-config --insecure --file clusters/test/nodes/node-control-plane-202.yaml")
+	assert.Contains(t, out, "Remove only an old ID listed above")
 }
 
 func TestRunInfraDeploy_ChecksDestroyedControlPlanes(t *testing.T) {

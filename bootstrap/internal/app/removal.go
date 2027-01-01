@@ -73,8 +73,10 @@ var etcdProbeTimeout = 10 * time.Second
 type controlPlaneRemoval struct {
 	// endpoint is a control plane that stays and answered.
 	endpoint net.IP
-	// gone holds the departing control planes that are no longer etcd members.
+	// gone holds the departing and replaced control planes that are no etcd members.
 	gone map[types.VMID]bool
+	// replacedMembers holds the member each replaced control plane leaves behind.
+	replacedMembers map[types.VMID]uint64
 }
 
 // checkControlPlaneRemoval decides whether the departing control planes can all
@@ -268,6 +270,15 @@ func checkControlPlaneRemoval(
 	if !slices.ContainsFunc(replaced, func(vmid types.VMID) bool { return !removal.gone[vmid] }) {
 		return removal, nil
 	}
+	removal.replacedMembers = make(map[types.VMID]uint64)
+	for _, cp := range recorded {
+		if !slices.Contains(replaced, cp.VMID) {
+			continue
+		}
+		if member, ok := talos.FindEtcdMember(members, cp.IP); ok {
+			removal.replacedMembers[cp.VMID] = member.ID
+		}
+	}
 	for _, vmid := range replaced {
 		if answering[vmid] {
 			healthy--
@@ -276,7 +287,8 @@ func checkControlPlaneRemoval(
 	if needed := count/2 + 1; healthy < needed {
 		return refuse("replacing VMID(s) %v would violate etcd quorum: %d of %d members would still answer, "+
 			"%d are needed. Not answering now: %s. Bring those back, or replace one control plane at a time "+
-			"and let it rejoin first. If etcd has lost its quorum for good, recover it first: see %s",
+			"and apply its config before the next, as talops does not. "+
+			"If etcd has lost its quorum for good, recover it first: see %s",
 			replaced, healthy, count, needed, cmp.Or(strings.Join(notAnswering, ", "), "none"), lostQuorumGuide)
 	}
 	return removal, nil
