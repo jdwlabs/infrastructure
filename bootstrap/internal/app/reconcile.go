@@ -801,6 +801,7 @@ func (app *App) executePlan(
 				return stop(fmt.Errorf("save state after removing VMID %d: %w", vmid, err))
 			}
 			removed = append(removed, vmid)
+			app.touch(vmid, nodeIP).saved = true
 		}
 	}
 
@@ -845,6 +846,7 @@ func (app *App) executePlan(
 				return stop(fmt.Errorf("save state after removing VMID %d: %w", vmid, err))
 			}
 			removed = append(removed, vmid)
+			app.touch(vmid, nodeIP).saved = true
 		}
 	}
 
