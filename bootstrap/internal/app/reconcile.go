@@ -246,6 +246,9 @@ func (app *App) RunReconcile(ctx context.Context) error {
 
 	if cfg.PlanMode {
 		app.Logger.Info("plan mode - exiting without changes")
+		if deployed.BootstrapCompleted {
+			app.warnCordoned(ctx, k8sClient, deployed)
+		}
 		var versionErr error
 		if configuresNodes(plan) && deployed.BootstrapCompleted {
 			versionErr = app.checkKubernetesVersion(ctx, k8sClient, deployed, plan)
@@ -286,6 +289,9 @@ func (app *App) RunReconcile(ctx context.Context) error {
 
 	if plan.IsEmpty() {
 		app.Logger.Info("no node changes required")
+		if deployed.BootstrapCompleted && !cfg.DryRun {
+			app.warnCordoned(ctx, k8sClient, deployed)
+		}
 		if err := app.updateHAProxy(ctx, cfg, deployed, stateMgr); err != nil {
 			return err
 		}
@@ -883,6 +889,19 @@ func (app *App) executePlan(
 					"or take it out of the tfvars. Then run `talops reconcile` again",
 					unproven(err, vmid, ip), identityCheck(vmid, ip))
 			}
+		}
+	}
+
+	// A new config can reboot a node while one left cordoned takes no pods.
+	if !cfg.DryRun && deployed.BootstrapCompleted && !plan.NeedsBootstrap {
+		listed, err := k8sClient.GetParsedNodes(ctx)
+		switch names := cordonedNodes(listed, deployed, slices.Concat(plan.RemoveControlPlanes, plan.RemoveWorkers)); {
+		case len(names) > 0 && len(plan.UpdateConfigs) > 0:
+			return fmt.Errorf("nothing was changed: %s. Then run `talops reconcile` again", app.cordonedWarning(names))
+		case len(names) > 0:
+			app.warn(app.cordonedWarning(names))
+		case err != nil:
+			app.Logger.Warn("could not look for cordoned nodes", zap.Error(err))
 		}
 	}
 

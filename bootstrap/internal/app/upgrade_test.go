@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jdwlabs/infrastructure/bootstrap/internal/kubectl"
 	"github.com/jdwlabs/infrastructure/bootstrap/internal/talos"
 	"github.com/jdwlabs/infrastructure/bootstrap/internal/types"
 	"github.com/stretchr/testify/assert"
@@ -851,6 +852,10 @@ func TestRunUpgrade_RollbackAdvice(t *testing.T) {
 // schematic after oldPolls further version polls, unless stuck is set. A node
 // absent from nodeSchematics starts on testSchematic.
 type mockUpgradeDeps struct {
+	// cordoned is the address of a node that takes no pods, and listErr fails
+	// listing the nodes.
+	cordoned      string
+	listErr       error
 	nodeVersions  map[string]string
 	upgradeError  map[string]bool
 	upgradeCount  int
@@ -992,6 +997,13 @@ func (m *mockUpgradeDeps) machine(key string) string {
 
 func (m *mockUpgradeDeps) SystemUUID(_ context.Context, ip net.IP) (string, error) {
 	return m.machine(ip.String()), nil
+}
+
+func (m *mockUpgradeDeps) GetParsedNodes(context.Context) ([]kubectl.KubeNode, error) {
+	if m.cordoned == "" {
+		return nil, m.listErr
+	}
+	return []kubectl.KubeNode{{Name: "node-" + m.cordoned, IP: m.cordoned, Status: "Ready,SchedulingDisabled"}}, nil
 }
 
 func (m *mockUpgradeDeps) NodeSystemUUIDs(context.Context) (map[string]string, error) {
