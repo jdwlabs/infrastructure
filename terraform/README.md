@@ -246,6 +246,12 @@ a kill there leaves Terraform's child processes running. Closing the console
 window does not let Terraform finish: Windows ends the processes a few seconds
 later, which can leave the lock held and the state behind.
 
+If `reconcile` (also part of `up`) cannot refresh the kubeconfig from the first
+control plane, it stops and leaves the bootstrap record as it is. It clears the
+record and bootstraps anew only if you answer `y` to the rebuild question, which
+is right for recreated VMs and wrong for a short outage. `--auto-approve` does
+not answer it and stops the run instead.
+
 `talops down` and `talops up` both plan before they touch a node. If Terraform
 refuses the plan, or you decline it, no node is drained or reset. `up` removes
 only nodes whose VMs the plan deletes and lists them before asking. It stops
