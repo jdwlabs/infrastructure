@@ -640,7 +640,8 @@ five Proxmox nodes without copying data — this is the key benefit over the per
 ### 3. Scale In (Remove Workers)
 
 ```
-1. Plan with Terraform; stop if the plan is refused or cannot be read
+1. Plan with Terraform; stop if the plan is refused, cannot be read, or deletes a
+   machine that is no Talos node
 2. Detect VMIDs that left terraform.tfvars and whose VMs the plan deletes
 3. Read-only checks (record lists every deleted VM, Talos client, kubeconfig, etcd quorum,
    each departing node proved to be its VM by SMBIOS UUID); stop if any fails

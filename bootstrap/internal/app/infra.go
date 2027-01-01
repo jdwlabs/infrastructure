@@ -198,19 +198,18 @@ func (app *App) deployInfra(ctx context.Context, tfDir string, skipPlan bool, be
 		return true, nil
 	}
 
-	// Show plan summary
-	var planOutput *terraform.PlanOutput
-	if !skipPlan || beforeApply != nil {
-		planOutput, err = runner.ShowJSON(ctx, planFile)
-		if err != nil {
-			// The hook decides what happens to live nodes from the plan.
-			if beforeApply != nil {
-				return false, fmt.Errorf("read plan: %w", err)
-			}
-			app.Logger.Warn("could not parse plan JSON", zap.Error(err))
-		} else if !skipPlan {
-			app.displayInfraPlanSummary(app.Session.Console, planOutput)
-		}
+	// Show plan summary. What may be applied is decided from the plan, so one
+	// that cannot be read is not applied.
+	planOutput, err := runner.ShowJSON(ctx, planFile)
+	if err != nil {
+		return false, fmt.Errorf("read plan: %w", err)
+	}
+	if !skipPlan {
+		app.displayInfraPlanSummary(app.Session.Console, planOutput)
+	}
+	if err := refuseOtherMachines(planOutput, "nothing was applied. See why with `talops infra plan`; "+
+		`to do it on purpose, follow "Machines Terraform may not destroy" in terraform/README.md`); err != nil {
+		return false, err
 	}
 
 	var onConfirm func(context.Context) error
@@ -442,17 +441,17 @@ func (app *App) checkPlannedVMs(plan *terraform.PlanOutput, opts destroyOptions)
 		}
 	}
 	if len(unrecorded) == 0 || opts.allowUnrecorded {
-		return refuseOtherMachines(plan)
+		return refuseOtherMachines(plan, "nothing was destroyed. `talops down` destroys the cluster and keeps them")
 	}
 	slices.Sort(unrecorded)
 	return fmt.Errorf("destroy plan deletes Talos VM(s) %v that the bootstrap record of cluster %q does not list; "+
 		"nothing was destroyed", unrecorded, app.Cfg.ClusterName)
 }
 
-// refuseOtherMachines refuses a destroy plan that deletes a machine which is no
-// Talos node. Those hold data that exists nowhere else, and Terraform's own
+// refuseOtherMachines refuses a plan that deletes or replaces a machine which is
+// no Talos node. Those hold data that exists nowhere else, and Terraform's own
 // guard goes with the line or block that declares it. No flag overrides this.
-func refuseOtherMachines(plan *terraform.PlanOutput) error {
+func refuseOtherMachines(plan *terraform.PlanOutput, outcome string) error {
 	var others []string
 	for _, rc := range plan.ResourceChanges {
 		machine := strings.Contains(rc.Address, "proxmox_virtual_environment_vm.") ||
@@ -464,8 +463,7 @@ func refuseOtherMachines(plan *terraform.PlanOutput) error {
 	if len(others) == 0 {
 		return nil
 	}
-	return fmt.Errorf("destroy plan deletes machine(s) that are no Talos nodes: %s; nothing was destroyed. "+
-		"`talops down` destroys the cluster and keeps them", strings.Join(others, ", "))
+	return fmt.Errorf("the plan deletes machine(s) that are no Talos nodes: %s; %s", strings.Join(others, ", "), outcome)
 }
 
 // unreadableState adds what to do when Terraform cannot say what exists.
