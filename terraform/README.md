@@ -277,7 +277,10 @@ the drain leaves that node cordoned.
 The check counts an etcd member only if that control plane itself answers, within
 10 seconds, that it has a leader and no errors. A listed but dead member does not
 count. etcd reports its alarms on every member, so a `NOSPACE` alarm does not
-disqualify any, and a `CORRUPT` alarm only the member it names. While control planes are leaving or being replaced, every etcd member must
+disqualify any, and a `CORRUPT` alarm only the member it names. etcd
+raises a `CORRUPT` alarm against one member only, whichever differed from the
+leader, and the leader or a second member may be the bad one: before removing the
+named one, save a snapshot of each member and compare them. While control planes are leaving or being replaced, every etcd member must
 match a control plane in the bootstrap record: remove a stale one with
 `talosctl -n <control-plane-ip> etcd remove-member <id>`, or correct the address
 in the record.
@@ -292,6 +295,9 @@ plane VM the bootstrap record does not list, unless given
 
 A replaced control plane that is no etcd member does not count, and destroying
 one is not held up: it cannot cost quorum.
+
+Stopping a VM before a destroy gives up after a minute, or on Ctrl-C. The
+`qm stop` may then still be running on the Proxmox host.
 
 ### Replaced control planes
 
@@ -311,26 +317,39 @@ that `etcd status` of a running server reports.
 
 ### Lost etcd quorum
 
-With most control planes dead, etcd has no leader and `talops` refuses every
-removal and replacement; no flag overrides that. Recover etcd to one member on a
-surviving control plane with Talos's disaster recovery, then let `talops` replace
-the dead ones. `<survivor>` is that server's address.
+With a majority of the control planes dead, etcd has no leader and `talops`
+refuses every removal and replacement; no flag overrides that. Recover etcd to
+one member on one surviving control plane with Talos's disaster recovery, then
+let `talops` replace the others.
 
-1. Take a snapshot: `talosctl -n <survivor> etcd snapshot db.snapshot`. Without
-   quorum this can fail; copy the database instead, and add
-   `--recover-skip-hash-check` in step 4:
-   `talosctl -n <survivor> cp /var/lib/etcd/member/snap/db .`
-2. Power off the dead control planes, so none returns with old etcd data.
-3. Wipe the survivor's etcd data, which wipes all of its `/var`:
+Step 5 wipes the only disk you recover from. Do not go past step 3 until its
+checks pass.
+
+1. Choose the survivor. If more than one control plane still runs, ask each with
+   `talosctl -n <address> etcd status` and take the one with the highest
+   `RAFT INDEX`; it has the newest data. `<survivor>` is its address.
+2. Save its database as `db.snapshot`, in a new directory of your own:
+   `talosctl -n <survivor> etcd snapshot db.snapshot`
+   Without quorum this can fail. Then copy the database file instead, and add
+   `--recover-skip-hash-check` in step 6:
+   `talosctl -n <survivor> cp /var/lib/etcd/member/snap/db etcd-copy`
+   `mv etcd-copy/db db.snapshot`
+3. Check the file before anything is wiped. It must exist and not be empty
+   (`ls -l db.snapshot`), and be about the `DB SIZE` that `etcd status` showed.
+   If you have `etcdutl`, `etcdutl snapshot status db.snapshot` must read it.
+   Then copy it to a second machine. If any of this fails, stop here.
+4. Power off every other control plane, survivors included, so none returns
+   with old etcd data.
+5. Wipe the survivor's etcd data, which wipes all of its `/var`:
    `talosctl -n <survivor> reset --graceful=false --reboot --system-labels-to-wipe=EPHEMERAL`
-4. Recover: `talosctl -n <survivor> bootstrap --recover-from=./db.snapshot`
-5. Take the dead control planes out of the tfvars and run
-   `talops up --allow-failed-drain`, as a dead node cannot be drained. They are
-   no etcd members any more, so this removes them and destroys their VMs.
-6. Put them back and run `talops up`, which creates and configures them.
-
-Stopping a VM before a destroy gives up after a minute, or on Ctrl-C. The
-`qm stop` may then still be running on the Proxmox host.
+6. Recover: `talosctl -n <survivor> bootstrap --recover-from=./db.snapshot`
+   If this fails, keep `db.snapshot` and its copy and try again; do not wipe or
+   delete anything else.
+7. Take the other control planes out of the tfvars and run
+   `talops up --allow-failed-drain`, as a node that is off cannot be drained.
+   They are no etcd members any more, so this removes them and destroys their
+   VMs.
+8. Put them back and run `talops up`, which creates and configures them.
 
 ### Which machine a removal acts on
 
