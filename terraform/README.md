@@ -228,6 +228,9 @@ nothing. The error at the end says which of these happened:
   `terraform plan` before anything else, and `terraform force-unlock <ID>` only
   once no Terraform process is left.
 
+A cancel before the destroy apply powers off no further VM and destroys nothing
+with Terraform. Nodes already drained and VMs already powered off stay that way.
+
 On Windows `talops` cannot send the interrupt itself. Ctrl-C at the console
 reaches Terraform directly; a planning timeout only waits, then kills.
 
