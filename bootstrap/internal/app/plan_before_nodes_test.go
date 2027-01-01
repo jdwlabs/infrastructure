@@ -706,7 +706,7 @@ func TestRunUp_RefusedPlanLeavesNodesUntouched(t *testing.T) {
 
 func TestRunUp_DeclinedPlanLeavesNodesUntouched(t *testing.T) {
 	c := newLiveCluster(t)
-	c.set(t, "plan-exit", "2")
+	c.planUp(t, worker1Address)
 	c.app.Cfg.AutoApprove = false
 	answerPrompts(t, "n")
 	before := c.state(t)
@@ -1201,7 +1201,7 @@ func TestCheckControlPlaneRemoval_NoneWouldRemain(t *testing.T) {
 	c.talos.members = etcdMembers("127.0.0.10", "127.0.0.11", "127.0.0.12", "127.0.0.13", "127.0.0.14")
 
 	_, err := checkControlPlaneRemoval(context.Background(), c.talos,
-		[]types.NodeState{{VMID: 200, IP: net.ParseIP("127.0.0.10")}}, []types.VMID{200})
+		[]types.NodeState{{VMID: 200, IP: net.ParseIP("127.0.0.10")}}, []types.VMID{200}, nil)
 
 	require.ErrorContains(t, err, "no recorded control plane would remain")
 }
@@ -1425,11 +1425,11 @@ func TestCheckControlPlaneRemoval_UnprovenAbsenceIsRefused(t *testing.T) {
 	// 202 may well be the member now at .99.
 	c.talos.members = etcdMembers("127.0.0.10", "127.0.0.11", "127.0.0.99")
 
-	_, err := checkControlPlaneRemoval(context.Background(), c.talos, recorded, []types.VMID{202})
+	_, err := checkControlPlaneRemoval(context.Background(), c.talos, recorded, []types.VMID{202}, nil)
 	require.ErrorContains(t, err, "match no recorded control plane")
 
 	recorded[2].IP = recorded[1].IP
-	_, err = checkControlPlaneRemoval(context.Background(), c.talos, recorded, []types.VMID{202})
+	_, err = checkControlPlaneRemoval(context.Background(), c.talos, recorded, []types.VMID{202}, nil)
 	require.ErrorContains(t, err, "address of a control plane that stays")
 }
 

@@ -105,7 +105,9 @@ func (app *App) planDepartingNodes(ctx context.Context, infraPlan *terraform.Pla
 	plan.RemoveWorkers = slices.DeleteFunc(plan.RemoveWorkers, keepsVM)
 	plan.RemoveControlPlanes = slices.DeleteFunc(plan.RemoveControlPlanes, keepsVM)
 
-	if len(plan.RemoveWorkers) == 0 && len(plan.RemoveControlPlanes) == 0 {
+	replaced := replacedControlPlanes(deleted, deployed, plan.RemoveControlPlanes)
+	removing := len(plan.RemoveWorkers) > 0 || len(plan.RemoveControlPlanes) > 0
+	if !removing && len(replaced) == 0 {
 		return nil, nil
 	}
 
@@ -137,13 +139,13 @@ func (app *App) planDepartingNodes(ctx context.Context, infraPlan *terraform.Pla
 	}
 
 	// Checked before any node is touched, so a refusal leaves workers in place too.
-	removal, err := checkControlPlaneRemoval(ctx, nodes, deployed.ControlPlanes, plan.RemoveControlPlanes)
+	removal, err := checkControlPlaneRemoval(ctx, nodes, deployed.ControlPlanes, plan.RemoveControlPlanes, replaced)
 	if err != nil {
 		return nil, err
 	}
 
 	// Validate kubeconfig before kubectl calls
-	if len(deployed.ControlPlanes) > 0 {
+	if removing && len(deployed.ControlPlanes) > 0 {
 		kubeconfigMgr := talos.NewKubeconfigManager(talosClient, app.Logger)
 		if err := kubeconfigMgr.Verify(ctx, cfg.ClusterName); err != nil {
 			app.Logger.Warn("kubeconfig invalid, refreshing before removal",
@@ -158,13 +160,16 @@ func (app *App) planDepartingNodes(ctx context.Context, infraPlan *terraform.Pla
 		}
 	}
 
-	if err := app.identifyDeparting(ctx, k8sClient, nodes, deployed, plan); err != nil {
-		return nil, err
+	if removing {
+		if err := app.identifyDeparting(ctx, k8sClient, nodes, deployed, plan); err != nil {
+			return nil, err
+		}
+		app.printDepartingNodes(deployed, plan)
 	}
-	app.printDepartingNodes(deployed, plan)
+	app.printReplacedControlPlanes(deployed, replaced)
 
 	return func(ctx context.Context) error {
-		return app.removeDepartingNodes(ctx, stateMgr, deployed, plan, k8sClient, nodes)
+		return app.removeDepartingNodes(ctx, stateMgr, deployed, plan, replaced, k8sClient, nodes)
 	}, nil
 }
 
@@ -252,6 +257,31 @@ func (app *App) printDepartingNodes(deployed *types.ClusterState, plan *types.Re
 	list(types.RoleWorker, plan.RemoveWorkers, deployed.Workers)
 }
 
+// replacedControlPlanes lists the recorded control planes whose VMs a plan
+// deletes though they are not leaving the cluster, which a replacement does.
+func replacedControlPlanes(deleted map[types.VMID]types.Role, deployed *types.ClusterState, departing []types.VMID) []types.VMID {
+	var replaced []types.VMID
+	for _, cp := range deployed.ControlPlanes {
+		if _, ok := deleted[cp.VMID]; ok && !slices.Contains(departing, cp.VMID) {
+			replaced = append(replaced, cp.VMID)
+		}
+	}
+	return replaced
+}
+
+func (app *App) printReplacedControlPlanes(deployed *types.ClusterState, replaced []types.VMID) {
+	if len(replaced) == 0 {
+		return
+	}
+	_, _ = fmt.Fprintln(app.Session.Console, "\nThese control planes are destroyed and created again. "+
+		"Their etcd members are not removed; remove them by hand afterwards:")
+	for _, node := range deployed.ControlPlanes {
+		if slices.Contains(replaced, node.VMID) {
+			_, _ = fmt.Fprintf(app.Session.Console, "  - control-plane VMID %d (%s)\n", node.VMID, node.IP)
+		}
+	}
+}
+
 // removeDepartingNodes drains, deregisters and resets the nodes in plan,
 // recording each as it goes so a failure leaves the record accurate.
 func (app *App) removeDepartingNodes(
@@ -259,6 +289,7 @@ func (app *App) removeDepartingNodes(
 	stateMgr *state.Manager,
 	deployed *types.ClusterState,
 	plan *types.ReconcilePlan,
+	replaced []types.VMID,
 	k8sClient *kubectl.Client,
 	nodes removalTalos,
 ) error {
@@ -275,7 +306,7 @@ func (app *App) removeDepartingNodes(
 
 	// The answer may have come long after the check, and a member lost since
 	// then must stop the run while the workers are still in place.
-	if _, err := checkControlPlaneRemoval(ctx, nodes, deployed.ControlPlanes, plan.RemoveControlPlanes); err != nil {
+	if _, err := checkControlPlaneRemoval(ctx, nodes, deployed.ControlPlanes, plan.RemoveControlPlanes, replaced); err != nil {
 		return err
 	}
 
@@ -339,7 +370,7 @@ func (app *App) removeDepartingNodes(
 
 		if nodeIP != nil {
 			quorum := func(ctx context.Context) (controlPlaneRemoval, error) {
-				return checkControlPlaneRemoval(ctx, nodes, deployed.ControlPlanes, plan.RemoveControlPlanes[i:])
+				return checkControlPlaneRemoval(ctx, nodes, deployed.ControlPlanes, plan.RemoveControlPlanes[i:], replaced)
 			}
 			if err := app.removeNodeFromCluster(ctx, k8sClient, nodes, vmid, nodeIP, recorded, quorum, &progress); err != nil {
 				return stop(err)
@@ -355,6 +386,13 @@ func (app *App) removeDepartingNodes(
 			return stop(fmt.Errorf("save state after removing VMID %d: %w", vmid, err))
 		}
 		removed = append(removed, vmid)
+	}
+
+	// The removals took time, so ask again before the replaced VMs go.
+	if len(plan.RemoveWorkers) > 0 || len(plan.RemoveControlPlanes) > 0 {
+		if _, err := checkControlPlaneRemoval(ctx, nodes, deployed.ControlPlanes, nil, replaced); err != nil {
+			return fmt.Errorf("%w\nAlready removed from the cluster and the record: VMIDs %v.\n%s", err, removed, next)
+		}
 	}
 
 	audit("PRE-INFRA-REMOVAL-END", "status=success")
