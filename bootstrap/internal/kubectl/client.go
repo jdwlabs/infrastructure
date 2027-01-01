@@ -87,6 +87,9 @@ func stdoutOutput(ac *logging.AuditedCmd, cmd *exec.Cmd) ([]byte, error) {
 	return cmd.Output()
 }
 
+// ErrNodeNotFound means the cluster listed its nodes and none has the address.
+var ErrNodeNotFound = errors.New("not found in Kubernetes")
+
 // GetNodeNameByIP finds the Kubernetes node name for a given IP address
 func (c *Client) GetNodeNameByIP(ctx context.Context, ip net.IP) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -99,14 +102,23 @@ func (c *Client) GetNodeNameByIP(ctx context.Context, ip net.IP) (string, error)
 	}
 
 	ipStr := ip.String()
+	listed := 0
 	for _, line := range strings.Split(string(output), "\n") {
 		fields := strings.Fields(line)
-		if len(fields) > 6 && fields[5] == ipStr {
+		if len(fields) <= 6 {
+			continue
+		}
+		if fields[5] == ipStr {
 			return fields[0], nil
 		}
+		listed++
 	}
 
-	return "", fmt.Errorf("node with IP %s not found in Kubernetes", ipStr)
+	// A list with no node in it says nothing about this one.
+	if listed == 0 {
+		return "", fmt.Errorf("node with IP %s not found: kubectl listed no nodes at all", ipStr)
+	}
+	return "", fmt.Errorf("node with IP %s %w", ipStr, ErrNodeNotFound)
 }
 
 // DrainNode cordons and drains a Kubernetes node

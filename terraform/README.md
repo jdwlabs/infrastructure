@@ -254,9 +254,11 @@ for a short outage. `--auto-approve` does not answer it and stops the run
 instead.
 
 The quorum check runs again after the question, before the first node is
-removed, and before each control plane.
+removed, and before and after the drain of each control plane. A refusal after
+the drain leaves that node cordoned.
 
-A node whose drain fails, or cannot be attempted, stops `up`, `down` and
+A node that the cluster's node list no longer holds counts as drained. One
+whose drain fails, or cannot be attempted, stops `up`, `down` and
 `reconcile` before it is reset or destroyed. Nodes may be left cordoned
 (`kubectl uncordon <node>`), and nodes removed earlier in the run stay removed.
 `--allow-failed-drain` carries on regardless; `--force` and `--auto-approve` do
