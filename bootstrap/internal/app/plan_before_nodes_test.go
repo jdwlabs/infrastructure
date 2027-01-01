@@ -1189,7 +1189,7 @@ func TestRemoveNodeFromCluster_NoEndpointIsAnError(t *testing.T) {
 	err := c.app.removeNodeFromCluster(context.Background(), k8s, c.talos, 200,
 		net.ParseIP("127.0.0.10"), nil, func(context.Context) (controlPlaneRemoval, error) {
 			return controlPlaneRemoval{}, nil
-		})
+		}, &removalProgress{})
 
 	require.ErrorContains(t, err, "no control plane left")
 	assert.Equal(t, -1, firstCall(c.calls(t), "talos reset"))

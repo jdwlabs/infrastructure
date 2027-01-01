@@ -737,6 +737,8 @@ func (app *App) executePlan(
 
 	// Taken before the record shrinks: a node whose deletion failed is still listed.
 	recorded := recordedAddresses(deployed)
+	var removed []types.VMID
+	const next = "Fix the cause and run `talops reconcile` again."
 
 	// Phase 1: Remove workers
 	if len(plan.RemoveWorkers) > 0 {
@@ -744,8 +746,10 @@ func (app *App) executePlan(
 		audit("REMOVE-WORKERS", fmt.Sprintf("count=%d vmids=%v", len(plan.RemoveWorkers), plan.RemoveWorkers))
 
 		for _, vmid := range plan.RemoveWorkers {
+			var progress removalProgress
+			stop := func(err error) error { return app.removalStopped(err, removed, vmid, progress, next) }
 			if err := ctx.Err(); err != nil {
-				return fmt.Errorf("node removal interrupted: %w", err)
+				return stop(fmt.Errorf("node removal interrupted: %w", err))
 			}
 			if cfg.DryRun {
 				app.Logger.Info("would remove worker", zap.Int("vmid", int(vmid)))
@@ -761,18 +765,19 @@ func (app *App) executePlan(
 			}
 
 			if nodeIP != nil {
-				if err := app.removeNodeFromCluster(ctx, k8sClient, app.removalAPI(talosClient), vmid, nodeIP, recorded, nil); err != nil {
-					return err
+				if err := app.removeNodeFromCluster(ctx, k8sClient, app.removalAPI(talosClient), vmid, nodeIP, recorded, nil, &progress); err != nil {
+					return stop(err)
 				}
 			}
 
 			if err := ctx.Err(); err != nil {
-				return fmt.Errorf("node removal interrupted at VMID %d, record unchanged for it: %w", vmid, err)
+				return stop(fmt.Errorf("node removal interrupted at VMID %d, record unchanged for it: %w", vmid, err))
 			}
 			stateMgr.RemoveNodeState(deployed, vmid, types.RoleWorker)
 			if err := stateMgr.Save(ctx, deployed); err != nil {
-				return fmt.Errorf("save state after removing VMID %d: %w", vmid, err)
+				return stop(fmt.Errorf("save state after removing VMID %d: %w", vmid, err))
 			}
+			removed = append(removed, vmid)
 		}
 	}
 
@@ -782,8 +787,10 @@ func (app *App) executePlan(
 		audit("REMOVE-CPS", fmt.Sprintf("count=%d vmids=%v", len(plan.RemoveControlPlanes), plan.RemoveControlPlanes))
 
 		for i, vmid := range plan.RemoveControlPlanes {
+			var progress removalProgress
+			stop := func(err error) error { return app.removalStopped(err, removed, vmid, progress, next) }
 			if err := ctx.Err(); err != nil {
-				return fmt.Errorf("node removal interrupted: %w", err)
+				return stop(fmt.Errorf("node removal interrupted: %w", err))
 			}
 			if cfg.DryRun {
 				app.Logger.Info("would remove control plane", zap.Int("vmid", int(vmid)))
@@ -802,18 +809,19 @@ func (app *App) executePlan(
 				quorum := func(ctx context.Context) (controlPlaneRemoval, error) {
 					return checkControlPlaneRemoval(ctx, app.removalAPI(talosClient), deployed.ControlPlanes, plan.RemoveControlPlanes[i:])
 				}
-				if err := app.removeNodeFromCluster(ctx, k8sClient, app.removalAPI(talosClient), vmid, nodeIP, recorded, quorum); err != nil {
-					return err
+				if err := app.removeNodeFromCluster(ctx, k8sClient, app.removalAPI(talosClient), vmid, nodeIP, recorded, quorum, &progress); err != nil {
+					return stop(err)
 				}
 			}
 
 			if err := ctx.Err(); err != nil {
-				return fmt.Errorf("node removal interrupted at VMID %d, record unchanged for it: %w", vmid, err)
+				return stop(fmt.Errorf("node removal interrupted at VMID %d, record unchanged for it: %w", vmid, err))
 			}
 			stateMgr.RemoveNodeState(deployed, vmid, types.RoleControlPlane)
 			if err := stateMgr.Save(ctx, deployed); err != nil {
-				return fmt.Errorf("save state after removing VMID %d: %w", vmid, err)
+				return stop(fmt.Errorf("save state after removing VMID %d: %w", vmid, err))
 			}
+			removed = append(removed, vmid)
 		}
 	}
 
