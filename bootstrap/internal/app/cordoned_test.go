@@ -52,21 +52,7 @@ func TestReconcile_SaysThatANodeIsLeftCordoned(t *testing.T) {
 		c.app.Cfg.SkipPreflight = true
 		c.app.Cfg.IngressHTTPNodePort, c.app.Cfg.IngressTLSNodePort = defaults.IngressHTTPNodePort, defaults.IngressTLSNodePort
 		c.controlPlanesWanted(t, 0)
-		mgr := state.NewManager(c.app.Cfg, c.app.Logger)
-		desired, err := mgr.LoadDesiredState(context.Background())
-		require.NoError(t, err)
-		deployed := c.deployed(t)
-		for vmid, spec := range desired {
-			path := mgr.NodeConfigPath(vmid, spec.Role)
-			require.NoError(t, os.MkdirAll(filepath.Dir(path), 0755))
-			require.NoError(t, os.WriteFile(path, []byte("config"), 0600))
-			hash, err := talos.HashFile(path)
-			require.NoError(t, err)
-			templateHash, err := talos.NewClient(c.app.Cfg).NodeTemplateHash(spec)
-			require.NoError(t, err)
-			mgr.UpdateNodeState(&deployed, vmid, recordedIP(&deployed, vmid).String(), hash, templateHash, spec.Role)
-		}
-		c.record(t, deployed)
+		c.recordsCurrentConfigs(t)
 
 		require.NoError(t, c.app.RunReconcile(context.Background()))
 
@@ -103,4 +89,25 @@ func TestRunUpgrade_StopsWhenTheNodesCannotBeListed(t *testing.T) {
 
 	require.ErrorContains(t, err, "the nodes could not be listed")
 	assert.Zero(t, deps.upgradeCount)
+}
+
+// recordsCurrentConfigs records every listed node as configured for what the
+// tfvars say now, so that a run sends none a config.
+func (c *liveCluster) recordsCurrentConfigs(t *testing.T) {
+	t.Helper()
+	mgr := state.NewManager(c.app.Cfg, c.app.Logger)
+	desired, err := mgr.LoadDesiredState(context.Background())
+	require.NoError(t, err)
+	deployed := c.deployed(t)
+	for vmid, spec := range desired {
+		path := mgr.NodeConfigPath(vmid, spec.Role)
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0755))
+		require.NoError(t, os.WriteFile(path, []byte("config"), 0600))
+		hash, err := talos.HashFile(path)
+		require.NoError(t, err)
+		templateHash, err := talos.NewClient(c.app.Cfg).NodeTemplateHash(spec)
+		require.NoError(t, err)
+		mgr.UpdateNodeState(&deployed, vmid, recordedIP(&deployed, vmid).String(), hash, templateHash, spec.Role)
+	}
+	c.record(t, deployed)
 }

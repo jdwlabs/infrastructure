@@ -428,12 +428,30 @@ checks pass.
    `talosctl -n <survivor> reset --graceful=false --reboot --system-labels-to-wipe=EPHEMERAL`
 6. Recover: `talosctl -n <survivor> bootstrap --recover-from=./db.snapshot`
    If this fails, keep `db.snapshot` and its copy and try again; do not wipe or
-   delete anything else.
-7. Take the other control planes out of the tfvars and run
-   `talops up --allow-failed-drain`, as a node that is off cannot be drained.
-   They are no etcd members any more, so this removes them and destroys their
-   VMs.
-8. Put them back and run `talops up`, which creates and configures them.
+   delete anything else. Then wait until `kubectl get nodes` answers.
+7. Remove the dead control planes, **one at a time**. `up` and `infra deploy`
+   refuse a plan with two of them, and a server that is off may also show as an
+   update, so do not use `up` here. Change nothing else in the tfvars, patches or
+   Terraform files until step 8 is done. For each dead control plane:
+   1. Take it, and only it, out of the tfvars.
+   2. `talops reconcile --plan`: one control plane to remove and nothing to add
+      or update, or stop. It ends with an error naming the servers that are off.
+   3. `talops reconcile --allow-failed-drain`, as a node that is off cannot be
+      drained. It is no etcd member any more, so this deletes its node and drops
+      it from the record. Its VM stays.
+   4. In the `terraform` directory, destroy that VM alone:
+
+      ```bash
+      terraform plan -var-file=<tfvars> -out=remove.tfplan \
+        -target='proxmox_virtual_environment_vm.controlplane["<vm_name>"]'
+      terraform apply remove.tfplan
+      ```
+
+      The plan must show exactly one VM to destroy and nothing to change, or stop.
+
+   These Terraform commands have not been tried on a real cluster.
+8. Put them back in the tfvars and run `talops up`, which creates and configures
+   them.
 
 ### Which machine talops acts on
 
