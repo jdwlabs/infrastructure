@@ -113,7 +113,8 @@ func (app *App) planDepartingNodes(ctx context.Context, infraPlan *terraform.Pla
 	plan.RemoveWorkers = slices.DeleteFunc(plan.RemoveWorkers, keepsVM)
 	plan.RemoveControlPlanes = slices.DeleteFunc(plan.RemoveControlPlanes, keepsVM)
 
-	replaced := replacedControlPlanes(deleted, deployed, plan.RemoveControlPlanes)
+	replaced := append(replacedControlPlanes(deleted, deployed, plan.RemoveControlPlanes),
+		unrecordedControlPlanes(deleted, deployed)...)
 
 	// A worker that stays in the tfvars while its VM goes is replaced. It leaves
 	// the cluster like any other, and the reconcile after the apply adds it back.
@@ -267,7 +268,7 @@ func (app *App) checkDestroyedNodes(ctx context.Context, infraPlan *terraform.Pl
 	if !deployed.BootstrapCompleted {
 		return nil, nil
 	}
-	destroyed := replacedControlPlanes(deleted, deployed, nil)
+	destroyed := append(replacedControlPlanes(deleted, deployed, nil), unrecordedControlPlanes(deleted, deployed)...)
 	workers, err := checkReplacedWorkers(replacements, deployed, "talops infra deploy")
 	if err != nil {
 		return nil, err
@@ -394,6 +395,21 @@ func replacedWorkerVMs(plan *terraform.PlanOutput) []types.VMID {
 		}
 	}
 	return replaced
+}
+
+// unrecordedControlPlanes lists the control plane VMs a plan deletes that the
+// record cannot account for, which --destroy-unrecorded-vms lets through. In a
+// running cluster each may still be an etcd member.
+func unrecordedControlPlanes(deleted map[types.VMID]types.Role, deployed *types.ClusterState) []types.VMID {
+	var unrecorded []types.VMID
+	for vmid, role := range deleted {
+		listed := slices.ContainsFunc(deployed.ControlPlanes, func(n types.NodeState) bool { return n.VMID == vmid })
+		if role == types.RoleControlPlane && !listed && !removedAwaitingDelete(deployed, vmid, role) {
+			unrecorded = append(unrecorded, vmid)
+		}
+	}
+	slices.Sort(unrecorded)
+	return unrecorded
 }
 
 // replacedControlPlanes lists the recorded control planes whose VMs a plan

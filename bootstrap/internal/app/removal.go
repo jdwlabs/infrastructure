@@ -85,7 +85,9 @@ type controlPlaneRemoval struct {
 // checkControlPlaneRemoval decides whether the departing control planes can all
 // leave, and whether the replaced ones can then be destroyed. A replaced one is
 // never taken out of etcd, so its member keeps counting towards the majority
-// needed. It only reads. The member list is read once, so each removal it
+// needed. A VMID in replaced that the record does not have is a control plane VM
+// to be destroyed unrecorded: any member the record cannot place may be its, so
+// all of those count as lost. It only reads. The member list is read once, so each removal it
 // approves is subtracted here: the live list does not shrink until the work
 // runs.
 func checkControlPlaneRemoval(
@@ -191,7 +193,10 @@ func checkControlPlaneRemoval(
 				strings.TrimSpace(member.Hostname+" "+strings.Join(member.PeerURLs, " "))))
 		}
 	}
-	if len(unknown) > 0 {
+	unrecorded := slices.ContainsFunc(replaced, func(vmid types.VMID) bool {
+		return !slices.ContainsFunc(recorded, func(cp types.NodeState) bool { return cp.VMID == vmid })
+	})
+	if len(unknown) > 0 && !unrecorded {
 		return refuse("etcd has members that match no recorded control plane: %s. "+
 			"Correct the address in the record, or remove a stale one: never one that `talosctl -n <ip> etcd status` "+
 			"of a running server reports. Then `talosctl -n %s etcd remove-member <id>` and run again",
@@ -290,6 +295,13 @@ func checkControlPlaneRemoval(
 		}
 	}
 	if needed := count/2 + 1; healthy < needed {
+		if unrecorded {
+			return refuse("destroying VMID(s) %v would violate etcd quorum: %d of %d members are recorded, would stay "+
+				"and answer, %d are needed, and a VM the record does not list may hold one of the others. "+
+				"Not answering now: %s. Bring those back, or add the unlisted control planes to the record. "+
+				"If etcd has lost its quorum for good, recover it first: see %s",
+				replaced, healthy, count, needed, cmp.Or(strings.Join(notAnswering, ", "), "none"), lostQuorumGuide)
+		}
 		return refuse("replacing VMID(s) %v would violate etcd quorum: %d of %d members would still answer, "+
 			"%d are needed. Not answering now: %s. Bring those back, or replace one control plane at a time "+
 			"and apply its config before the next, as talops does not. "+
