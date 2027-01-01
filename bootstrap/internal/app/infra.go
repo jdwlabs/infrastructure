@@ -538,6 +538,11 @@ func (app *App) destroyInfra(ctx context.Context, tfDir string, opts destroyOpti
 		app.shutdownVMs(ctx, runner, opts.targets)
 	}
 
+	if err := ctx.Err(); err != nil {
+		return false, fmt.Errorf("cancelled before the destroy: terraform destroyed nothing, "+
+			"but nodes already drained or VMs already powered off stay that way: %w", err)
+	}
+
 	if opts.strict && !fileExists(planFile) {
 		return false, fmt.Errorf("the confirmed destroy plan is gone, nothing destroyed")
 	}
@@ -818,7 +823,11 @@ func (app *App) shutdownVMs(ctx context.Context, runner *terraform.Runner, targe
 		}
 	}
 
-	for _, vm := range vms {
+	for i, vm := range vms {
+		if ctx.Err() != nil {
+			app.Logger.Warn("cancelled, leaving the remaining VMs running", zap.Int("not_stopped", len(vms)-i))
+			return
+		}
 		nodeIP, ok := cfg.ProxmoxNodeIPs[vm.node]
 		if !ok {
 			nodeIP = net.ParseIP(cfg.ProxmoxSSHHost)

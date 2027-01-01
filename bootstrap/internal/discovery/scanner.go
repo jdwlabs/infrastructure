@@ -473,7 +473,7 @@ func knownHostsCallback(insecure bool) ssh.HostKeyCallback {
 }
 
 // StopVM sends a graceful shutdown command to a Proxmox VM via SSH.
-func (s *Scanner) StopVM(_ context.Context, vmid int, nodeIP net.IP) error {
+func (s *Scanner) StopVM(ctx context.Context, vmid int, nodeIP net.IP) error {
 	client, err := s.getConn(nodeIP)
 	if err != nil {
 		return fmt.Errorf("SSH connect to %s: %w", nodeIP, err)
@@ -485,6 +485,10 @@ func (s *Scanner) StopVM(_ context.Context, vmid int, nodeIP net.IP) error {
 	}
 	defer func() { _ = session.Close() }()
 
+	// Checked after the dial, which can outlast a cancel.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	cmd := fmt.Sprintf("qm stop %d", vmid)
 	if err := session.Run(cmd); err != nil {
 		return fmt.Errorf("qm stop %d: %w", vmid, err)
