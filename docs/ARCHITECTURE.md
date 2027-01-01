@@ -641,7 +641,7 @@ five Proxmox nodes without copying data — this is the key benefit over the per
 3. Read-only checks (record lists every deleted VM, Talos client, kubeconfig, etcd quorum); stop if any fails
 4. Show the plan and the nodes to be removed; stop if declined
 5. Cordon node (prevent new workloads)
-6. Drain node (move existing workloads)
+6. Drain node (move existing workloads); stop if that fails, unless `--allow-failed-drain`
 7. Remove from etcd (if CP); stop before Terraform applies if that fails
 8. Remove from Kubernetes, reset the node, update the state file
 9. Destroy VM via Terraform
@@ -655,8 +655,8 @@ five Proxmox nodes without copying data — this is the key benefit over the per
 2. Check etcd quorum math
 3. If quorum would be at risk:
    - talops up stops before any node is touched
-4. Cordon and drain
-5. Remove etcd member
+4. Check quorum again; cordon and drain, stopping if the drain fails
+5. Check quorum again, then remove etcd member
 6. Remove Kubernetes node
 7. Destroy VM
 8. Update HAProxy
