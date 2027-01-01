@@ -311,9 +311,19 @@ func (r *updateRun) update(ctx context.Context, vmid types.VMID, planned map[typ
 // a while: any change can leave it broken, not only one that reboots.
 func (r *updateRun) spare(ctx context.Context, vmid types.VMID, reboot bool) error {
 	if err := r.canSpare(ctx, vmid, r.desired[vmid].Role, reboot); err != nil {
-		return fmt.Errorf("the cluster cannot spare VMID %d now: %w. Bring that back first", vmid, err)
+		ip := recordedIP(r.deployed, vmid)
+		show, send := r.app.byHand(ip, r.stateMgr.NodeConfigPath(vmid, r.desired[vmid].Role))
+		return fmt.Errorf("the cluster cannot spare VMID %d now: %w. Bring that back first. If this change is itself "+
+			"the repair, send it by hand, to this node only: `%s` shows what it changes, and `%s` sends it, "+
+			"which reboots the node if the change needs that", vmid, err, show, send)
 	}
 	return nil
+}
+
+// byHand names the commands that show and send one node's config without talops.
+func (app *App) byHand(ip net.IP, path string) (show, send string) {
+	send = fmt.Sprintf("talosctl -n %s apply-config --file %s", ip, path)
+	return send + " --dry-run", send
 }
 
 // canSpare says what the cluster lacks to do without the node for a while, or
