@@ -2,10 +2,15 @@ package app
 
 import (
 	"context"
+	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jdwlabs/infrastructure/bootstrap/internal/state"
+	"github.com/jdwlabs/infrastructure/bootstrap/internal/talos"
 	"github.com/jdwlabs/infrastructure/bootstrap/internal/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -196,6 +201,9 @@ func TestRunUp_FailedApplyAfterRemovalPrintsRecoverySteps(t *testing.T) {
 	c := newLiveCluster(t)
 	c.planUp(t, worker1Address)
 	c.set(t, "apply-fails", "")
+	saved := applyRetryDelay
+	applyRetryDelay = time.Millisecond
+	t.Cleanup(func() { applyRetryDelay = saved })
 
 	require.Error(t, c.app.RunUp(context.Background(), false))
 
@@ -245,4 +253,67 @@ func TestRunUp_RecoveryStepsTellResetFromNotReset(t *testing.T) {
 	assert.Contains(t, notReset, "VMID 300")
 	assert.Contains(t, reset, "VMID 301")
 	assert.NotContains(t, reset, "VMID 300")
+}
+
+// reconcilable gives the cluster what reconcile needs to get as far as its plan,
+// with node configs that count as current so that none is generated.
+func (c *liveCluster) reconcilable(t *testing.T) {
+	t.Helper()
+	defaults := types.TestConfig()
+	c.app.Cfg.ControlPlaneEndpoint = defaults.ControlPlaneEndpoint
+	c.app.Cfg.HAProxyIP = defaults.HAProxyIP
+	c.app.Cfg.KubernetesVersion = defaults.KubernetesVersion
+	c.app.Cfg.TalosVersion = defaults.TalosVersion
+	c.app.Cfg.InstallerImage = defaults.InstallerImage
+	c.app.Cfg.IngressHTTPNodePort = defaults.IngressHTTPNodePort
+	c.app.Cfg.IngressTLSNodePort = defaults.IngressTLSNodePort
+	c.app.Cfg.ProxmoxNodeIPs = map[string]net.IP{"pve1": net.ParseIP("127.0.0.1")}
+	c.app.Cfg.SkipPreflight = true
+	c.app.Cfg.PlanMode = true
+
+	ctx := context.Background()
+	mgr := state.NewManager(c.app.Cfg, c.app.Logger)
+	require.NoError(t, mgr.LoadTerraformExtras(ctx))
+	desired, err := mgr.LoadDesiredState(ctx)
+	require.NoError(t, err)
+	deployed, err := mgr.LoadDeployedState(ctx)
+	require.NoError(t, err)
+	talosClient := talos.NewClient(c.app.Cfg)
+	for vmid, spec := range desired {
+		path := mgr.NodeConfigPath(vmid, spec.Role)
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0755))
+		require.NoError(t, os.WriteFile(path, []byte("config"), 0600))
+		hash, err := talosClient.NodeTemplateHash(spec)
+		require.NoError(t, err)
+		mgr.SetNodeTemplateHash(deployed, vmid, spec.Role, hash)
+	}
+	c.record(t, *deployed)
+}
+
+func TestRunUp_ReconcileLeavesNodesWhoseVMThePlanKeeps(t *testing.T) {
+	for name, arrange := range map[string]func(*testing.T, *liveCluster){
+		"other changes": func(t *testing.T, c *liveCluster) { c.planUp(t) },
+		"no changes":    func(*testing.T, *liveCluster) {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newLiveCluster(t)
+			c.reconcilable(t)
+			arrange(t, c)
+
+			require.NoError(t, c.app.RunUp(context.Background(), false))
+
+			assert.Contains(t, c.console.String(), "RECONCILIATION PLAN")
+			assert.NotContains(t, c.console.String(), "Remove 1 worker")
+		})
+	}
+}
+
+func TestKeepNodes_DropsTheReAddOfAKeptRoleChange(t *testing.T) {
+	app := &App{keptVMs: map[types.VMID]bool{300: true}}
+	plan := &types.ReconcilePlan{RemoveWorkers: []types.VMID{300, 301}, AddControlPlanes: []types.VMID{300}}
+
+	app.keepNodes(plan)
+
+	assert.Equal(t, []types.VMID{301}, plan.RemoveWorkers)
+	assert.Empty(t, plan.AddControlPlanes)
 }

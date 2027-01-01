@@ -189,6 +189,12 @@ func (app *App) deployInfra(ctx context.Context, tfDir string, skipPlan bool, be
 
 	if !hasChanges {
 		app.Logger.Info("no changes needed - infrastructure is up to date")
+		// A plan without changes deletes no VM, which the hook needs to hear.
+		if beforeApply != nil {
+			if _, err := beforeApply(ctx, &terraform.PlanOutput{}); err != nil {
+				return false, err
+			}
+		}
 		return true, nil
 	}
 

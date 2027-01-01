@@ -29,7 +29,7 @@ func (app *App) RunUp(ctx context.Context, skipInfra bool) error {
 		if err != nil {
 			return err
 		}
-		app.touched = nil
+		app.touched, app.keptVMs = nil, nil
 		proceed, err := app.deployInfra(ctx, tfDir, false, app.planDepartingNodes)
 		if err != nil {
 			app.printRemovalRecovery("talops up")
@@ -102,8 +102,12 @@ func (app *App) planDepartingNodes(ctx context.Context, infraPlan *terraform.Pla
 		if _, ok := deleted[vmid]; ok {
 			return false
 		}
-		app.Logger.Warn("node left the tfvars but this plan keeps its VM, not removing it here",
-			zap.Int("vmid", int(vmid)))
+		app.Logger.Warn("node left the tfvars but this plan keeps its VM, not removing it; "+
+			"`talops reconcile` removes it", zap.Int("vmid", int(vmid)))
+		if app.keptVMs == nil {
+			app.keptVMs = make(map[types.VMID]bool)
+		}
+		app.keptVMs[vmid] = true
 		return true
 	}
 	plan.RemoveWorkers = slices.DeleteFunc(plan.RemoveWorkers, keepsVM)
