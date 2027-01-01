@@ -317,3 +317,17 @@ func TestKeepNodes_DropsTheReAddOfAKeptRoleChange(t *testing.T) {
 	assert.Equal(t, []types.VMID{301}, plan.RemoveWorkers)
 	assert.Empty(t, plan.AddControlPlanes)
 }
+
+// Recovery names only the nodes that were identified and so drained.
+func TestRunDown_RecoveryUncordonsOnlyTheNodesItDrained(t *testing.T) {
+	c := newLiveCluster(t)
+	c.kubernetesLists(t, listedControlPlane, [2]string{"worker-0", "127.0.0.21"})
+	c.app.Cfg.AllowFailedDrain = true
+	c.set(t, "apply-fails", "")
+
+	require.Error(t, c.app.RunDown(context.Background(), false, false))
+
+	out := c.console.String()
+	assert.Contains(t, out, "uncordon cp-0")
+	assert.NotContains(t, out, "uncordon worker-0")
+}
