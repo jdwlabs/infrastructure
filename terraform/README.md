@@ -190,6 +190,11 @@ Snippets and images are not protected, because a template edit or an image roll
 replaces them on purpose. Nor does this survive deleting the resource block or
 its `.tf` file, and it stops nothing done in Proxmox itself.
 
+`talops up` and `talops infra deploy` check their plan too: one that deletes or
+replaces any VM or container but a Talos node is not applied, whether or not
+Terraform would protect it, and no flag overrides that. Do it with Terraform, as
+below.
+
 **`talops down` works on this state, and the Talos nodes are not protected.** It
 targets only the control plane and worker VMs, so the guards above do not stop
 it. Destroying those VMs deletes etcd and the Longhorn volumes on the workers'
