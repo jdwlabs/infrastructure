@@ -168,6 +168,8 @@ type ReconcilePlan struct {
 	// Reboots says which of UpdateConfigs reboot for their new config, by their
 	// own account. Nil if they were not asked.
 	Reboots map[VMID]bool `json:"reboots,omitempty"`
+	// Diffs is what each node said its new config changes.
+	Diffs map[VMID]string `json:"diffs,omitempty"`
 }
 
 // IsEmpty returns true if no operations are planned

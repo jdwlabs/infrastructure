@@ -202,6 +202,27 @@ func (c *Client) nodeInfo(ctx context.Context, column string) (map[string]string
 	return values, nil
 }
 
+// APIServerVersions maps each API server pod to the version of its image.
+func (c *Client) APIServerVersions(ctx context.Context) (map[string]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	args := []string{"get", "pods", "-n", "kube-system", "-l", "k8s-app=kube-apiserver", "--no-headers",
+		"-o", "custom-columns=NAME:.metadata.name,IMAGE:.spec.containers[0].image"}
+	ac, cmd := c.auditedCommand(ctx, args...)
+	output, err := stdoutOutput(ac, cmd)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", c.cmdString(args...), err)
+	}
+	versions := make(map[string]string)
+	for _, line := range strings.Split(string(output), "\n") {
+		if fields := strings.Fields(line); len(fields) == 2 {
+			image, _, _ := strings.Cut(fields[1], "@")
+			versions[fields[0]] = image[strings.LastIndex(image, ":")+1:]
+		}
+	}
+	return versions, nil
+}
+
 // DefaultDrainTimeout is how long a drain waits for pods to leave.
 const DefaultDrainTimeout = 5 * time.Minute
 
@@ -279,6 +300,8 @@ type KubeNode struct {
 	Status string // e.g. "Ready", "NotReady,SchedulingDisabled"
 	IP     string // INTERNAL-IP
 	Roles  string // e.g. "control-plane", "<none>"
+	// Version is what the kubelet reports.
+	Version string
 }
 
 // GetParsedNodes returns structured node information from kubectl get nodes -o wide
@@ -300,10 +323,11 @@ func (c *Client) GetParsedNodes(ctx context.Context) ([]KubeNode, error) {
 			continue
 		}
 		nodes = append(nodes, KubeNode{
-			Name:   fields[0],
-			Status: fields[1],
-			Roles:  fields[2],
-			IP:     fields[5],
+			Name:    fields[0],
+			Status:  fields[1],
+			Roles:   fields[2],
+			Version: fields[4],
+			IP:      fields[5],
 		})
 	}
 	return nodes, nil

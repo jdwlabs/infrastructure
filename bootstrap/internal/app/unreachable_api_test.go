@@ -94,6 +94,7 @@ func TestReconcile_NoRebuildWhileAControlPlaneAnswers(t *testing.T) {
 				mgr, nil, talos.NewClient(c.app.Cfg), kubectl.NewClient(c.app.Logger))
 
 			assert.ErrorContains(t, err, "no rebuild is offered")
+			assert.ErrorContains(t, err, "apply-config --file <file> --dry-run")
 			assert.ErrorContains(t, err, tt.cause, "the real error is not shown")
 			assert.NotContains(t, c.console.String(), "Clear the bootstrap record")
 			assert.Equal(t, before, c.state(t))

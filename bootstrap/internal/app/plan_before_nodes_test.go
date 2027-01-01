@@ -83,6 +83,10 @@ const fakeKubectl = `#!/bin/sh
 here=$(dirname "$0")
 echo "kubectl $*" >> "$here/calls"
 case "$*" in
+*kube-apiserver*)
+	if [ -f "$here/apiservers" ]; then cat "$here/apiservers"; exit; fi
+	echo "kube-apiserver-cp-0 registry.k8s.io/kube-apiserver:v1.36.0"
+	;;
 *bootID*)
 	for n in cp-0 cp-1 cp-2 cp-3 cp-4 worker-0 worker-1; do echo "$n $(cat "$here/boot-$n" 2>/dev/null || echo first)"; done
 	;;
@@ -268,12 +272,12 @@ func (f *fakeTalos) ApplyConfig(_ context.Context, ip net.IP, _ string, _ bool) 
 	return nil
 }
 
-func (f *fakeTalos) DryRunConfig(_ context.Context, ip net.IP, _ string) (bool, error) {
+func (f *fakeTalos) DryRunConfig(_ context.Context, ip net.IP, _ string) (bool, string, error) {
 	f.record("talos dry-run " + ip.String())
 	if f.afterDryRun != nil {
 		f.afterDryRun()
 	}
-	return slices.Contains(f.reboots, ip.String()), nil
+	return slices.Contains(f.reboots, ip.String()), "+  changed at " + ip.String(), nil
 }
 
 func (f *fakeTalos) ApplyRunningConfig(_ context.Context, ip net.IP, _ string, reboot bool) error {
@@ -435,12 +439,14 @@ talos_worker_configuration = [
 		talos: talosAPI,
 		app: &App{
 			Cfg: &types.Config{
-				ClusterName:     "test",
-				TerraformDir:    tfDir,
-				TerraformTFVars: tfvars,
-				SecretsDir:      secretsDir,
-				AutoApprove:     true,
-				NoColor:         true,
+				ClusterName: "test",
+				// What the stand-in nodes run.
+				KubernetesVersion: "v1.36.0",
+				TerraformDir:      tfDir,
+				TerraformTFVars:   tfvars,
+				SecretsDir:        secretsDir,
+				AutoApprove:       true,
+				NoColor:           true,
 			},
 			removalTalos: talosAPI,
 			proxmox:      &fakeProxmox{},

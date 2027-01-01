@@ -489,7 +489,9 @@ whether one is left cordoned.
 `reconcile` and `up` give nodes their new configs one at a time: workers first,
 then control planes, so that a change which breaks a node shows on one that
 holds no etcd member. The plan lists them and says which of them reboot, as each
-node itself answers a dry run. A node that reboots is cordoned and drained
+node itself answers a dry run. It also shows what each node says its config
+changes, with a value shown only if both its name and its form are known to be
+harmless, as the difference holds the cluster's keys. A node that reboots is cordoned and drained
 first. A node that does not is sent its config so that Talos refuses it rather
 than reboot.
 

@@ -84,9 +84,10 @@ func (app *App) assessUpdates(
 	deployed *types.ClusterState,
 	stateMgr *state.Manager,
 	talosClient *talos.Client,
-) (map[types.VMID]bool, error) {
+) (map[types.VMID]bool, map[types.VMID]string, error) {
 	nodes := app.removalAPI(talosClient)
 	reboots := make(map[types.VMID]bool)
+	diffs := make(map[types.VMID]string)
 	var failures []error
 	for _, vmid := range updateOrder(plan, desired, deployed) {
 		ip := recordedIP(deployed, vmid)
@@ -94,14 +95,14 @@ func (app *App) assessUpdates(
 			failures = append(failures, fmt.Errorf("%w. %s", unproven(err, vmid, ip), identityCheck(vmid, ip)))
 			continue
 		}
-		reboot, err := app.askReboot(ctx, desired[vmid], ip, stateMgr, talosClient)
+		reboot, diff, err := app.askReboot(ctx, desired[vmid], ip, stateMgr, talosClient)
 		if err != nil {
 			failures = append(failures, fmt.Errorf("VMID %d, at %s: %w", vmid, ip, err))
 			continue
 		}
-		reboots[vmid] = reboot
+		reboots[vmid], diffs[vmid] = reboot, diff
 	}
-	return reboots, errors.Join(failures...)
+	return reboots, diffs, errors.Join(failures...)
 }
 
 // askReboot renders a node's config and asks the node what applying it takes.
@@ -111,17 +112,17 @@ func (app *App) askReboot(
 	ip net.IP,
 	stateMgr *state.Manager,
 	talosClient *talos.Client,
-) (bool, error) {
+) (bool, string, error) {
 	if _, err := talosClient.GenerateNodeConfig(ctx, spec, app.Cfg.SecretsDir); err != nil {
-		return false, fmt.Errorf("generate its config: %w", err)
+		return false, "", fmt.Errorf("generate its config: %w", err)
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, machineProbeTimeout)
 	defer cancel()
-	reboot, err := app.removalAPI(talosClient).DryRunConfig(probeCtx, ip, stateMgr.NodeConfigPath(spec.VMID, spec.Role))
+	reboot, diff, err := app.removalAPI(talosClient).DryRunConfig(probeCtx, ip, stateMgr.NodeConfigPath(spec.VMID, spec.Role))
 	if err != nil {
-		return false, fmt.Errorf("ask what its new config takes: %w", err)
+		return false, "", fmt.Errorf("ask what its new config takes: %w", err)
 	}
-	return reboot, nil
+	return reboot, diff, nil
 }
 
 // checkIdentities reports which recorded nodes are their VMs, for --plan.
@@ -227,7 +228,7 @@ func (r *updateRun) update(ctx context.Context, vmid types.VMID, planned map[typ
 	if err := prove(); err != nil {
 		return false, err
 	}
-	reboot, err := app.askReboot(ctx, spec, ip, r.stateMgr, r.talosClient)
+	reboot, _, err := app.askReboot(ctx, spec, ip, r.stateMgr, r.talosClient)
 	if err != nil {
 		return false, fmt.Errorf("VMID %d, at %s: %w", vmid, ip, err)
 	}

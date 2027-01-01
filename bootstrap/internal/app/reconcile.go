@@ -239,14 +239,18 @@ func (app *App) RunReconcile(ctx context.Context) error {
 	// Asked before the plan is shown, so that it says what reboots.
 	var assessErr error
 	if deployed.BootstrapCompleted && (cfg.PlanMode || !cfg.DryRun) {
-		plan.Reboots, assessErr = app.assessUpdates(ctx, plan, desired, deployed, stateMgr, talosClient)
+		plan.Reboots, plan.Diffs, assessErr = app.assessUpdates(ctx, plan, desired, deployed, stateMgr, talosClient)
 	}
 
 	app.DisplayPlan(plan)
 
 	if cfg.PlanMode {
 		app.Logger.Info("plan mode - exiting without changes")
-		return errors.Join(app.checkIdentities(ctx, deployed, app.removalAPI(talosClient)), assessErr)
+		var versionErr error
+		if configuresNodes(plan) && deployed.BootstrapCompleted {
+			versionErr = app.checkKubernetesVersion(ctx, k8sClient, deployed, plan)
+		}
+		return errors.Join(app.checkIdentities(ctx, deployed, app.removalAPI(talosClient)), assessErr, versionErr)
 	}
 	if assessErr != nil {
 		return fmt.Errorf("%w\nNo node was changed. If a server is off, start its VM or take it out of the tfvars. "+
@@ -783,7 +787,9 @@ func (app *App) executePlan(
 				if answering != nil {
 					return fmt.Errorf("refresh kubeconfig: the bootstrap record is unchanged, and no rebuild "+
 						"is offered because control plane %s answers. Fix the cause below and run "+
-						"`talops reconcile` again: %w", answering, fetchErr)
+						"`talops reconcile` again. To repair one node meanwhile, check what its file in "+
+						"clusters/%s/nodes changes with `talosctl -n <address> apply-config --file <file> --dry-run`, "+
+						"then send it without --dry-run: %w", answering, cfg.ClusterName, fetchErr)
 				}
 				if len(unasked) > 0 {
 					return fmt.Errorf("refresh kubeconfig: the bootstrap record is unchanged, and no rebuild "+
@@ -877,6 +883,13 @@ func (app *App) executePlan(
 					"or take it out of the tfvars. Then run `talops reconcile` again",
 					unproven(err, vmid, ip), identityCheck(vmid, ip))
 			}
+		}
+	}
+
+	// Checked here, after the login to the cluster is known to work.
+	if !cfg.DryRun && deployed.BootstrapCompleted && !plan.NeedsBootstrap && configuresNodes(plan) {
+		if err := app.checkKubernetesVersion(ctx, k8sClient, deployed, plan); err != nil {
+			return err
 		}
 	}
 

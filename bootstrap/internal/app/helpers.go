@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -71,6 +72,12 @@ func (app *App) DisplayPlanTo(plan *types.ReconcilePlan, w io.Writer) {
 		box.Badge("OK", "Cluster matches desired state — no changes needed")
 	}
 	box.Footer()
+	for _, vmid := range plan.UpdateConfigs {
+		if diff, asked := plan.Diffs[vmid]; asked {
+			_, _ = fmt.Fprintf(w, "\nVMID %d: what its new config changes, values hidden unless harmless:\n%s\n",
+				vmid, cmp.Or(diff, "Talos gave no difference"))
+		}
+	}
 }
 
 // hostsFilePath returns the platform-appropriate hosts file path.
