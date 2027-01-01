@@ -681,22 +681,24 @@ func (app *App) executePlan(
 				zap.Error(err))
 			audit("KUBECONFIG-REFRESH", fmt.Sprintf("reason=validation_failed cluster=%s", cfg.ClusterName))
 
-			cpIP := deployed.ControlPlanes[0].IP
-			if fetchErr := kubeconfigMgr.FetchAndMerge(ctx, cpIP, cfg.ClusterName, cfg.ControlPlaneEndpoint); fetchErr != nil {
+			fetch := func(ctx context.Context, ip net.IP) error {
+				return kubeconfigMgr.FetchAndMerge(ctx, ip, cfg.ClusterName, cfg.ControlPlaneEndpoint)
+			}
+			if fetchErr := app.renewLogin(ctx, app.removalAPI(talosClient), deployed.ControlPlanes, fetch); fetchErr != nil {
 				// This is what recreated VMs look like, but also a short outage or
 				// a broken client, and clearing the record of a running cluster
 				// cannot be undone here.
-				app.Logger.Warn("kubeconfig refresh failed",
-					zap.String("ip", cpIP.String()), zap.Error(fetchErr))
+				app.Logger.Warn("kubeconfig refresh failed", zap.Error(fetchErr))
 				answering, unasked := app.answeringControlPlane(ctx, app.removalAPI(talosClient), deployed.ControlPlanes)
 				if answering != nil {
-					return fmt.Errorf("refresh kubeconfig from %s: the bootstrap record is unchanged, and no rebuild "+
-						"is offered because control plane %s answers: %w", cpIP, answering, fetchErr)
+					return fmt.Errorf("refresh kubeconfig: the bootstrap record is unchanged, and no rebuild "+
+						"is offered because control plane %s answers. Fix the cause below and run "+
+						"`talops reconcile` again: %w", answering, fetchErr)
 				}
 				if len(unasked) > 0 {
-					return fmt.Errorf("refresh kubeconfig from %s: the bootstrap record is unchanged, and no rebuild "+
+					return fmt.Errorf("refresh kubeconfig: the bootstrap record is unchanged, and no rebuild "+
 						"is offered because control plane VMID(s) %v could not be asked; give each its address in the "+
-						"record and run `talops reconcile` again: %w", cpIP, unasked, fetchErr)
+						"record and run `talops reconcile` again: %w", unasked, fetchErr)
 				}
 				if !app.confirmRebuild(ctx) {
 					return fmt.Errorf("no recorded control plane answers, the bootstrap record is unchanged; "+

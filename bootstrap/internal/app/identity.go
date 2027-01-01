@@ -237,6 +237,38 @@ func identityCheck(vmid types.VMID, ip net.IP) string {
 		"`talosctl -n %s get systeminformation` (add --insecure for a machine in maintenance mode)", vmid, ip)
 }
 
+// renewLogin fetches the cluster login from the first recorded control plane
+// that is proven to be its VM and gives one.
+func (app *App) renewLogin(
+	ctx context.Context,
+	nodes removalTalos,
+	controlPlanes []types.NodeState,
+	fetch func(context.Context, net.IP) error,
+) error {
+	var failures []error
+	for _, cp := range controlPlanes {
+		if cp.IP == nil {
+			failures = append(failures, fmt.Errorf("VMID %d: the record has no address for it", cp.VMID))
+			continue
+		}
+		err := app.proveMachine(ctx, cp.VMID, cp.IP, nodes.SystemUUID)
+		if err == nil {
+			err = fetch(ctx, cp.IP)
+		}
+		if err == nil {
+			return nil
+		}
+		failures = append(failures, fmt.Errorf("VMID %d at %s: %w", cp.VMID, cp.IP, err))
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	if len(failures) == 0 {
+		return errors.New("the record lists no control plane")
+	}
+	return errors.Join(failures...)
+}
+
 // removalProgress is how far a removal got with its current node.
 type removalProgress struct{ name, state string }
 
