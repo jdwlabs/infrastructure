@@ -1459,7 +1459,7 @@ func TestDrainAllNodes_NodeWithoutAddressCountsAsNotDrained(t *testing.T) {
 	c := newLiveCluster(t)
 	c.record(t, types.ClusterState{ClusterName: "test", Workers: []types.NodeState{{VMID: 300}}})
 
-	require.ErrorContains(t, c.app.drainAllNodes(context.Background()), "failed to drain")
+	require.ErrorContains(t, c.app.drainAllNodes(context.Background(), map[types.VMID]string{}), "failed to drain")
 }
 
 func TestVMsToStop(t *testing.T) {
@@ -1480,7 +1480,7 @@ func TestVMsToStop(t *testing.T) {
 		},
 	}}}
 
-	assert.Equal(t, []stateVM{{200, "pve1"}, {300, "pve2"}}, vmsToStop(state, talosNodeTargets),
+	assert.Equal(t, []stateVM{{id: 200, node: "pve1"}, {id: 300, node: "pve2"}}, vmsToStop(state, talosNodeTargets),
 		"a teardown must not stop the machines it keeps")
 	assert.Len(t, vmsToStop(state, nil), 4)
 	assert.Empty(t, vmsToStop(&terraform.StateOutput{}, nil))

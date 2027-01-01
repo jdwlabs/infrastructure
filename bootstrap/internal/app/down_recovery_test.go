@@ -106,3 +106,86 @@ func TestRunInfraDestroy_SaysToClearTheRecord(t *testing.T) {
 
 	assert.Contains(t, c.console.String(), "talops down --clear-record")
 }
+
+func TestRunDown_FailedApplyPrintsRecoverySteps(t *testing.T) {
+	c := newLiveCluster(t)
+	c.set(t, "apply-fails", "")
+
+	require.Error(t, c.app.RunDown(context.Background(), false, false))
+
+	out := c.console.String()
+	assert.Contains(t, out, "HOW TO RECOVER")
+	assert.Contains(t, out, "VMID 300 on pve1 (Kubernetes node worker-0)")
+	assert.Contains(t, out, "qm start 300")
+	assert.Contains(t, out, "kubectl --context test uncordon worker-1")
+	assert.Contains(t, out, "talops down --skip-drain")
+	assert.Contains(t, out, "talops down --clear-record")
+}
+
+func TestRunDown_FailedDrainPrintsRecoverySteps(t *testing.T) {
+	c := newLiveCluster(t)
+	c.failDrains(t)
+
+	require.Error(t, c.app.RunDown(context.Background(), false, false))
+
+	assert.Contains(t, c.console.String(), "kubectl --context test uncordon worker-0")
+}
+
+func TestRunDown_CancelledAfterTheDrainPrintsRecoverySteps(t *testing.T) {
+	c := newLiveCluster(t)
+
+	err := c.app.RunDown(c.cancelDuring(t, "drain worker-0"), false, false)
+
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Contains(t, c.console.String(), "kubectl --context test uncordon worker-0")
+}
+
+func TestRunDown_UnreadableFinalStatePrintsRecoverySteps(t *testing.T) {
+	c := newLiveCluster(t)
+	c.set(t, "lose-state-after", "")
+
+	require.Error(t, c.app.RunDown(context.Background(), true, false))
+
+	out := c.console.String()
+	assert.Contains(t, out, "qm status 200")
+	assert.NotContains(t, out, "uncordon", "nothing was drained")
+}
+
+func TestRunDown_RunAfterAnUnreadableStateSaysHowToGoOn(t *testing.T) {
+	c := newLiveCluster(t)
+	c.set(t, "state-unreadable", "")
+
+	err := c.app.RunDown(context.Background(), true, false)
+
+	require.ErrorContains(t, err, "state list` working, then run the command again")
+	require.ErrorContains(t, err, "[200 300 301]")
+	require.ErrorContains(t, err, "talops down --clear-record")
+}
+
+func TestRunDown_RunAfterTheVMsAreGoneNamesThem(t *testing.T) {
+	c := newLiveCluster(t)
+	c.set(t, "state-list", devVMAddress+"\n")
+
+	err := c.app.RunDown(context.Background(), true, false)
+
+	require.ErrorContains(t, err, "lists none of VMIDs [200 300 301]")
+}
+
+func TestRunDown_RefusalBeforeAnyNodeIsTouchedPrintsNoRecovery(t *testing.T) {
+	c := newLiveCluster(t)
+	c.set(t, "plan-exit", "1")
+
+	require.Error(t, c.app.RunDown(context.Background(), false, false))
+
+	assert.NotContains(t, c.console.String(), "HOW TO RECOVER")
+}
+
+// Nothing was drained or powered off, so there is nothing to recover from.
+func TestRunDown_IdentityRefusalPrintsNoRecoverySteps(t *testing.T) {
+	c := newLiveCluster(t)
+	c.kubernetesLists(t, listedControlPlane, [2]string{"worker-0", "127.0.0.21"})
+
+	require.ErrorContains(t, c.app.RunDown(context.Background(), false, false), "no node was drained")
+
+	assert.NotContains(t, c.console.String(), "HOW TO RECOVER")
+}
