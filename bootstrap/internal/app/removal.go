@@ -12,6 +12,7 @@ import (
 
 	"github.com/jdwlabs/infrastructure/bootstrap/internal/talos"
 	"github.com/jdwlabs/infrastructure/bootstrap/internal/types"
+	etcdres "github.com/siderolabs/talos/pkg/machinery/resources/etcd"
 )
 
 // removalTalos is the part of the Talos API that taking a node out of the
@@ -108,6 +109,16 @@ func checkControlPlaneRemoval(
 			"nor replaces, or run `talops down` to destroy the whole cluster")
 	}
 
+	// Two records on one address would have one server answer for both.
+	for i, cp := range recorded {
+		for _, other := range recorded[:i] {
+			if cp.IP != nil && cp.IP.Equal(other.IP) {
+				return refuse("VMID %d and VMID %d are recorded with the same address %s; "+
+					"correct the record and run again", other.VMID, cp.VMID, cp.IP)
+			}
+		}
+	}
+
 	// A listed member may be dead, so each control plane is asked about itself.
 	statuses := make(map[types.VMID]talos.EtcdStatus)
 	silent := make(map[types.VMID]error)
@@ -129,6 +140,19 @@ func checkControlPlaneRemoval(
 	if err := ctx.Err(); err != nil {
 		return refuse("interrupted: %w", err)
 	}
+	// Each member is counted once, however many addresses lead to it.
+	owners := make(map[uint64]types.VMID)
+	for _, cp := range recorded {
+		status, ok := statuses[cp.VMID]
+		if !ok {
+			continue
+		}
+		if other, taken := owners[status.MemberID]; taken {
+			return refuse("VMID %d and VMID %d answer as the same etcd member %s; correct the record and run again",
+				other, cp.VMID, etcdres.FormatMemberID(status.MemberID))
+		}
+		owners[status.MemberID] = cp.VMID
+	}
 
 	var members []talos.EtcdMember
 	var failures []error
@@ -147,12 +171,6 @@ func checkControlPlaneRemoval(
 	if removal.endpoint == nil {
 		return refuse("no staying control plane answered for etcd: %w. "+
 			"Bring one back and run again", errors.Join(failures...))
-	}
-
-	for _, cp := range recorded {
-		if (slices.Contains(departing, cp.VMID) || slices.Contains(replaced, cp.VMID)) && slices.ContainsFunc(staying, func(other types.NodeState) bool { return other.IP.Equal(cp.IP) }) {
-			return refuse("VMID %d is recorded with the address of a control plane that stays; correct the record and run again", cp.VMID)
-		}
 	}
 
 	// A member the record does not have makes the count wrong, and may be a

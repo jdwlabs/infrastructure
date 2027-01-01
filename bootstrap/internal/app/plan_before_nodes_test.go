@@ -117,6 +117,8 @@ type fakeTalos struct {
 	hung string
 	// silent holds addresses whose etcd does not answer for itself.
 	silent []string
+	// answersAs overrides the member an address says it is.
+	answersAs map[string]uint64
 	// removalsBeforeErr is how many removals succeed before removeMemberErr.
 	removalsBeforeErr int
 }
@@ -157,7 +159,11 @@ func (f *fakeTalos) GetEtcdStatus(ctx context.Context, ip net.IP) (talos.EtcdSta
 	if ip.String() == f.dead || slices.Contains(f.silent, ip.String()) {
 		return talos.EtcdStatus{}, errors.New("connection refused")
 	}
-	return talos.EtcdStatus{MemberID: memberID(ip), Leader: 1}, nil
+	id := memberID(ip)
+	if other, ok := f.answersAs[ip.String()]; ok {
+		id = other
+	}
+	return talos.EtcdStatus{MemberID: id, Leader: 1}, nil
 }
 
 // memberID is the etcd member ID of the control plane at ip.
@@ -1430,7 +1436,7 @@ func TestCheckControlPlaneRemoval_UnprovenAbsenceIsRefused(t *testing.T) {
 
 	recorded[2].IP = recorded[1].IP
 	_, err = checkControlPlaneRemoval(context.Background(), c.talos, recorded, []types.VMID{202}, nil)
-	require.ErrorContains(t, err, "address of a control plane that stays")
+	require.ErrorContains(t, err, "recorded with the same address")
 }
 
 func TestRunUp_DepartingNodeWithoutAddressIsRefused(t *testing.T) {
