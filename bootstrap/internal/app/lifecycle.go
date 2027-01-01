@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jdwlabs/infrastructure/bootstrap/internal/kubectl"
@@ -102,8 +103,7 @@ func (app *App) planDepartingNodes(ctx context.Context, infraPlan *terraform.Pla
 		if _, ok := deleted[vmid]; ok {
 			return false
 		}
-		app.Logger.Warn("node left the tfvars but this plan keeps its VM, not removing it; "+
-			"`talops reconcile` removes it", zap.Int("vmid", int(vmid)))
+		app.printKeptNode(ctx, deployed, vmid)
 		if app.keptVMs == nil {
 			app.keptVMs = make(map[types.VMID]bool)
 		}
@@ -331,6 +331,37 @@ func replacedControlPlanes(deleted map[types.VMID]types.Role, deployed *types.Cl
 		}
 	}
 	return replaced
+}
+
+// printKeptNode says how to remove a node that left the tfvars and that `up`
+// leaves in the cluster, whether its VM still exists or is already destroyed.
+func (app *App) printKeptNode(ctx context.Context, deployed *types.ClusterState, vmid types.VMID) {
+	var address net.IP
+	for _, node := range slices.Concat(deployed.ControlPlanes, deployed.Workers) {
+		if node.VMID == vmid {
+			address = node.IP
+		}
+	}
+	// A destroyed server cannot be Ready, so a Ready node there is another one.
+	name := "<node>"
+	k8sClient := kubectl.NewClient(app.Logger)
+	k8sClient.SetContext(app.Cfg.ClusterName)
+	if nodes, err := k8sClient.GetParsedNodes(ctx); err == nil && address != nil {
+		for _, node := range nodes {
+			if node.IP == address.String() && !strings.HasPrefix(node.Status, "Ready") {
+				name = node.Name
+			}
+		}
+	}
+	line := func(format string, args ...any) { _, _ = fmt.Fprintf(app.Session.Console, format+"\n", args...) }
+	line("\nVMID %d left the tfvars, but this plan does not delete its VM, so `up` leaves its node "+
+		"(recorded at %s) in the cluster.\nIf the VM still exists, remove the node with:\n  talops reconcile", vmid, address)
+	line("If the VM is already destroyed, as after `infra deploy`, delete the node object first; only one that is " +
+		"NotReady can be it:")
+	if name == "<node>" {
+		line("  kubectl --context %s get nodes -o wide", app.Cfg.ClusterName)
+	}
+	line("  kubectl --context %s delete node %s\n  talops reconcile", app.Cfg.ClusterName, name)
 }
 
 // printReplacedControlPlanes says what is left to do by hand for the control

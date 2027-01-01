@@ -345,7 +345,8 @@ Otherwise it stops, says what answers there and leaves it alone. This covers
 `up`, `reconcile` and the drains of `down`. No flag overrides it for a removal;
 `talops down --skip-drain` destroys without draining, and `--allow-failed-drain`
 lets `down` go on while still draining only the nodes it identified. A machine
-that answers nothing is removed from the cluster but not reset.
+that answers nothing is removed from the cluster but not reset: it keeps its
+configuration, and after `reconcile` its VM still exists, so power it off.
 
 `up` and `reconcile` also refuse to remove a node whose address the record gives
 to a second node. They therefore need the Proxmox SSH access that `reconcile`
@@ -375,8 +376,10 @@ nothing.
 `talops down` and `talops up` both plan before they touch a node. If Terraform
 refuses the plan, or you decline it, no node is drained or reset. `up` removes
 only nodes whose VMs the plan deletes and lists them before asking; the
-reconcile it runs afterwards leaves the others in the cluster, and `talops
-reconcile` removes them. It stops
+reconcile it runs afterwards leaves the others in the cluster and prints how to
+remove each: `talops reconcile`, preceded by `kubectl delete node <node>` if its
+VM is already destroyed, since a node listed for a VM that no longer exists
+cannot be identified. It stops
 before asking if:
 
 - the etcd quorum, Talos or kubeconfig check fails, or the removal would leave
