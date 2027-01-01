@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -169,4 +170,23 @@ func TestRunInfraDeploy_UnrecordedControlPlaneIsRefused(t *testing.T) {
 
 	require.ErrorContains(t, err, "--destroy-unrecorded-vms")
 	assert.Equal(t, -1, firstCall(c.calls(t), "terraform apply"))
+}
+
+func TestReconcile_NoResetAfterAFailedEtcdRemoval(t *testing.T) {
+	for name, fail := range map[string]func(*fakeTalos){
+		"member not found": func(f *fakeTalos) { f.memberErr = errors.New("not found") },
+		"removal fails":    func(f *fakeTalos) { f.removeMemberErr = errors.New("etcd is unreachable") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newLiveCluster(t)
+			c.controlPlanes(t, 3)
+			fail(c.talos)
+
+			err := c.removeByReconcile(t, &types.ReconcilePlan{RemoveControlPlanes: []types.VMID{202}})
+
+			require.ErrorContains(t, err, "remove etcd member of VMID 202")
+			assert.Equal(t, -1, firstCall(c.calls(t), "talos reset"))
+			assert.Len(t, c.deployed(t).ControlPlanes, 3)
+		})
+	}
 }
