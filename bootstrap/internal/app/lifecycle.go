@@ -286,11 +286,15 @@ func (app *App) removeDepartingNodes(
 
 	// Taken before the record shrinks: a node whose deletion failed is still listed.
 	recorded := recordedAddresses(deployed)
+	var removed []types.VMID
+	const next = "Terraform has applied nothing. Fix the cause and run `talops up` again."
 
 	// Remove workers
 	for _, vmid := range plan.RemoveWorkers {
+		var progress removalProgress
+		stop := func(err error) error { return app.removalStopped(err, removed, vmid, progress, next) }
 		if err := ctx.Err(); err != nil {
-			return fmt.Errorf("node removal interrupted: %w", err)
+			return stop(fmt.Errorf("node removal interrupted: %w", err))
 		}
 
 		var nodeIP net.IP
@@ -302,24 +306,27 @@ func (app *App) removeDepartingNodes(
 		}
 
 		if nodeIP != nil {
-			if err := app.removeNodeFromCluster(ctx, k8sClient, nodes, vmid, nodeIP, recorded, nil); err != nil {
-				return err
+			if err := app.removeNodeFromCluster(ctx, k8sClient, nodes, vmid, nodeIP, recorded, nil, &progress); err != nil {
+				return stop(err)
 			}
 		}
 
 		// Calls cut short only warn, so the node may not have been removed.
 		if err := ctx.Err(); err != nil {
-			return fmt.Errorf("node removal interrupted at VMID %d, record unchanged for it: %w", vmid, err)
+			return stop(fmt.Errorf("node removal interrupted at VMID %d, record unchanged for it: %w", vmid, err))
 		}
 		stateMgr.RemoveNodeState(deployed, vmid, types.RoleWorker)
 		if err := stateMgr.Save(ctx, deployed); err != nil {
-			return fmt.Errorf("save state after removing VMID %d: %w", vmid, err)
+			return stop(fmt.Errorf("save state after removing VMID %d: %w", vmid, err))
 		}
+		removed = append(removed, vmid)
 	}
 
 	for i, vmid := range plan.RemoveControlPlanes {
+		var progress removalProgress
+		stop := func(err error) error { return app.removalStopped(err, removed, vmid, progress, next) }
 		if err := ctx.Err(); err != nil {
-			return fmt.Errorf("node removal interrupted: %w", err)
+			return stop(fmt.Errorf("node removal interrupted: %w", err))
 		}
 
 		var nodeIP net.IP
@@ -334,19 +341,20 @@ func (app *App) removeDepartingNodes(
 			quorum := func(ctx context.Context) (controlPlaneRemoval, error) {
 				return checkControlPlaneRemoval(ctx, nodes, deployed.ControlPlanes, plan.RemoveControlPlanes[i:])
 			}
-			if err := app.removeNodeFromCluster(ctx, k8sClient, nodes, vmid, nodeIP, recorded, quorum); err != nil {
-				return err
+			if err := app.removeNodeFromCluster(ctx, k8sClient, nodes, vmid, nodeIP, recorded, quorum, &progress); err != nil {
+				return stop(err)
 			}
 		}
 
 		// Calls cut short only warn, so the node may not have been removed.
 		if err := ctx.Err(); err != nil {
-			return fmt.Errorf("node removal interrupted at VMID %d, record unchanged for it: %w", vmid, err)
+			return stop(fmt.Errorf("node removal interrupted at VMID %d, record unchanged for it: %w", vmid, err))
 		}
 		stateMgr.RemoveNodeState(deployed, vmid, types.RoleControlPlane)
 		if err := stateMgr.Save(ctx, deployed); err != nil {
-			return fmt.Errorf("save state after removing VMID %d: %w", vmid, err)
+			return stop(fmt.Errorf("save state after removing VMID %d: %w", vmid, err))
 		}
+		removed = append(removed, vmid)
 	}
 
 	audit("PRE-INFRA-REMOVAL-END", "status=success")
@@ -370,6 +378,7 @@ func (app *App) removeNodeFromCluster(
 	// quorum is nil for workers. It refuses a removal that would cost etcd its
 	// quorum, and names the control plane to carry it out through.
 	quorum func(context.Context) (controlPlaneRemoval, error),
+	progress *removalProgress,
 ) error {
 	// A refusal before the drain leaves the node in service.
 	if quorum != nil {
@@ -389,7 +398,11 @@ func (app *App) removeNodeFromCluster(
 		app.Logger.Warn("node is not in Kubernetes, nothing to drain", zap.Int("vmid", int(vmid)))
 		drainErr = nil
 	case drainErr == nil:
+		progress.name, progress.state = nodeName, "may be cordoned, the drain did not finish"
 		drainErr = k8sClient.DrainNode(ctx, nodeName)
+		if drainErr == nil {
+			progress.state = "drained and still cordoned"
+		}
 	}
 
 	if err := ctx.Err(); err != nil {
@@ -397,8 +410,8 @@ func (app *App) removeNodeFromCluster(
 	}
 	if drainErr != nil {
 		if !app.Cfg.AllowFailedDrain {
-			return fmt.Errorf("drain VMID %d: %w; the node is not removed and may be left cordoned. Run the command "+
-				"again first, as pods may only need longer, or raise --drain-timeout. To remove it undrained, pass --allow-failed-drain",
+			return fmt.Errorf("drain VMID %d: %w; the node is not removed. Run the command again first, as pods "+
+				"may only need longer, or raise --drain-timeout. To remove it undrained, pass --allow-failed-drain",
 				vmid, drainErr)
 		}
 		app.Logger.Warn("removing an undrained node", zap.Int("vmid", int(vmid)), zap.Error(drainErr))
@@ -409,7 +422,7 @@ func (app *App) removeNodeFromCluster(
 	if quorum != nil {
 		var err error
 		if removal, err = quorum(ctx); err != nil {
-			return fmt.Errorf("after draining VMID %d, which is not removed and stays cordoned: %w", vmid, err)
+			return fmt.Errorf("check quorum again before removing VMID %d: %w", vmid, err)
 		}
 	}
 	// The address may have passed to another machine while the node drained.
@@ -432,6 +445,7 @@ func (app *App) removeNodeFromCluster(
 		if err != nil {
 			return fmt.Errorf("remove etcd member of VMID %d: %w", vmid, err)
 		}
+		progress.state = "out of etcd, not reset, still in the record"
 	}
 
 	if nodeName != "" {
@@ -452,6 +466,7 @@ func (app *App) removeNodeFromCluster(
 			app.Logger.Warn("forced reset also failed", zap.Int("vmid", int(vmid)), zap.Error(err))
 		}
 	}
+	progress.state = "reset, still in the record"
 	return nil
 }
 
