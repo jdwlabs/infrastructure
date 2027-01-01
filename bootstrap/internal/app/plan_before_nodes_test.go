@@ -115,6 +115,8 @@ type fakeTalos struct {
 	uuidErr error
 	// hung answers no question before the caller gives up.
 	hung string
+	// silent holds addresses whose etcd does not answer for itself.
+	silent []string
 	// removalsBeforeErr is how many removals succeed before removeMemberErr.
 	removalsBeforeErr int
 }
@@ -144,26 +146,47 @@ func (f *fakeTalos) GetEtcdMembers(ctx context.Context, endpoint net.IP) ([]talo
 	return f.members, f.membersErr
 }
 
+// GetEtcdStatus answers for every address not named as dead or silent, as the
+// member etcdMembers puts there.
+func (f *fakeTalos) GetEtcdStatus(ctx context.Context, ip net.IP) (talos.EtcdStatus, error) {
+	f.record("talos etcd-status " + ip.String())
+	if f.hung == ip.String() {
+		<-ctx.Done()
+		return talos.EtcdStatus{}, ctx.Err()
+	}
+	if ip.String() == f.dead || slices.Contains(f.silent, ip.String()) {
+		return talos.EtcdStatus{}, errors.New("connection refused")
+	}
+	return talos.EtcdStatus{MemberID: memberID(ip), Leader: 1}, nil
+}
+
+// memberID is the etcd member ID of the control plane at ip.
+func memberID(ip net.IP) uint64 {
+	return uint64(ip.To4()[3])
+}
+
 // etcdMembers is one member per address.
 func etcdMembers(ips ...string) []talos.EtcdMember {
 	members := make([]talos.EtcdMember, len(ips))
 	for i, ip := range ips {
-		members[i] = talos.EtcdMember{ID: uint64(i + 1), Hostname: ip}
+		members[i] = talos.EtcdMember{ID: memberID(net.ParseIP(ip)), Hostname: ip}
 	}
 	return members
 }
 
-func (f *fakeTalos) GetEtcdMemberIDByIP(context.Context, net.IP, net.IP) (uint64, error) {
-	return 1, f.memberErr
+func (f *fakeTalos) GetEtcdMemberIDByIP(_ context.Context, _, ip net.IP) (uint64, error) {
+	return memberID(ip), f.memberErr
 }
 
-func (f *fakeTalos) RemoveEtcdMember(context.Context, net.IP, uint64) error {
+func (f *fakeTalos) RemoveEtcdMember(_ context.Context, _ net.IP, id uint64) error {
 	f.record("talos remove-etcd-member")
 	if f.removalsBeforeErr > 0 {
 		f.removalsBeforeErr--
-		return nil
+	} else if f.removeMemberErr != nil {
+		return f.removeMemberErr
 	}
-	return f.removeMemberErr
+	f.members = slices.DeleteFunc(slices.Clone(f.members), func(m talos.EtcdMember) bool { return m.ID == id })
+	return nil
 }
 
 func (f *fakeTalos) ResetNode(_ context.Context, ip net.IP, _ bool) error {
@@ -413,7 +436,8 @@ func (c *liveCluster) requireUntouched(t *testing.T, stateBefore string) {
 	t.Helper()
 	for _, call := range c.calls(t) {
 		if call == "kubectl --context test cluster-info" || call == "talos etcd-members" ||
-			strings.HasPrefix(call, "kubectl --context test get nodes ") {
+			strings.HasPrefix(call, "kubectl --context test get nodes ") ||
+			strings.HasPrefix(call, "talos etcd-status ") {
 			continue
 		}
 		if call == "" {
