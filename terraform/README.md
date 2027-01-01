@@ -406,6 +406,11 @@ already uses, host keys included.
 only if it is NotReady and not cordoned, listed at no recorded address, and none
 of the recorded or wanted VMs by its system UUID. Otherwise it is kept and named.
 
+A VM's settings are asked from its own Proxmox host. If that host is down, they
+are read from `/etc/pve` on another, which holds every host's, and the messages
+say the host is down. That is done only while the Proxmox cluster has quorum, as
+a copy without it may be stale; without quorum the run stops.
+
 If the VM is gone from Proxmox but its Kubernetes node is still listed, delete
 that node object (`kubectl delete node <node>`) and run again.
 
