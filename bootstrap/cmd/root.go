@@ -171,7 +171,13 @@ func reconcileCmd(a *app.App) *cobra.Command {
 	}
 	cmd.Flags().BoolVarP(&planMode, "plan", "p", false, "Show changes without applying")
 	cmd.Flags().BoolVar(&generateOnly, "generate-only", false, "Regenerate node config YAMLs from templates without contacting nodes")
+	allowFailedDrainFlag(cmd, a)
 	return cmd
+}
+
+func allowFailedDrainFlag(cmd *cobra.Command, a *app.App) {
+	cmd.Flags().BoolVar(&a.Cfg.AllowFailedDrain, "allow-failed-drain", false,
+		"Remove or destroy a node even if draining it fails (not implied by --force or --auto-approve)")
 }
 
 func statusCmd(a *app.App) *cobra.Command {
@@ -384,6 +390,7 @@ record does not list, stops the run before that.`,
 		},
 	}
 
+	allowFailedDrainFlag(cmd, a)
 	cmd.Flags().BoolVar(&a.Cfg.DestroyUnrecordedVMs, "destroy-unrecorded-vms", false,
 		"Apply a plan that deletes Talos VMs the bootstrap record does not list, without draining them (not implied by --auto-approve)")
 	cmd.Flags().BoolVar(&skipInfra, "skip-infra", false, "Skip Terraform provisioning, run only reconcile")
@@ -492,6 +499,7 @@ that plan is accepted and confirmed. Use --dry-run to stop after the plan.`,
 		"Destroy nothing; clear the bootstrap record of a cluster whose Talos VMs are already gone from the state")
 	cmd.Flags().BoolVar(&a.Cfg.DestroyUnrecordedVMs, "destroy-unrecorded-vms", false,
 		"Destroy Talos VMs the bootstrap record does not list, such as a failed bootstrap's (not implied by --force or --auto-approve)")
+	allowFailedDrainFlag(cmd, a)
 	cmd.Flags().BoolVar(&skipDrain, "skip-drain", false, "Skip kubectl drain before destroying")
 	cmd.Flags().BoolVar(&force, "force", false, "Skip the final confirmation and graceful VM stop (a refused plan still stops)")
 

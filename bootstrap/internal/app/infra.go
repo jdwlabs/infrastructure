@@ -280,8 +280,8 @@ type destroyOptions struct {
 	// loss tells the operator what goes with the resources, beyond their names.
 	loss string
 	// beforeDestroy runs once the plan is accepted and confirmed, before any VM
-	// is stopped.
-	beforeDestroy func(context.Context)
+	// is stopped. An error stops the destroy.
+	beforeDestroy func(context.Context) error
 }
 
 // planEffects lists the resources a plan deletes, and any it changes that lie
@@ -530,7 +530,9 @@ func (app *App) destroyInfra(ctx context.Context, tfDir string, opts destroyOpti
 	ctx = callerCtx
 
 	if opts.beforeDestroy != nil {
-		opts.beforeDestroy(ctx)
+		if err := opts.beforeDestroy(ctx); err != nil {
+			return false, err
+		}
 	}
 
 	// Graceful VM shutdown

@@ -240,6 +240,8 @@ type Config struct {
 
 	// DestroyUnrecordedVMs lets `down` and `up` destroy VMs the bootstrap record does not list.
 	DestroyUnrecordedVMs bool
+	// AllowFailedDrain lets a node be removed or destroyed although its drain failed.
+	AllowFailedDrain bool
 	// ClearRecord makes `down` only clear the record of a cluster whose VMs are gone.
 	ClearRecord bool
 
