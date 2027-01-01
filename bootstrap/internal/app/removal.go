@@ -36,9 +36,20 @@ func requireAddresses(deployed *types.ClusterState, plan *types.ReconcilePlan) e
 		nodes     []types.NodeState
 	}{{plan.RemoveWorkers, deployed.Workers}, {plan.RemoveControlPlanes, deployed.ControlPlanes}} {
 		for _, node := range group.nodes {
-			if node.IP == nil && slices.Contains(group.departing, node.VMID) {
+			if !slices.Contains(group.departing, node.VMID) {
+				continue
+			}
+			if node.IP == nil {
 				return fmt.Errorf("the bootstrap record has no address for VMID %d, so it cannot be removed from the cluster; "+
 					"add its address to the record", node.VMID)
+			}
+			// DHCP can hand a recorded address on, and every step of a removal goes by it.
+			for _, other := range slices.Concat(deployed.ControlPlanes, deployed.Workers) {
+				if other.VMID != node.VMID && other.IP.Equal(node.IP) {
+					return fmt.Errorf("the bootstrap record gives VMID %d, which is to be removed, and VMID %d the same address %s, "+
+						"so nothing was done: correct the record for the one that no longer has it, then run again",
+						node.VMID, other.VMID, node.IP)
+				}
 			}
 		}
 	}
