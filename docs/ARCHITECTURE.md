@@ -668,8 +668,10 @@ five Proxmox nodes without copying data — this is the key benefit over the per
 ```
 
 A control plane that stays in the tfvars but whose VM the plan replaces is only
-checked: it is not drained or removed from etcd, and its old member must be
-removed by hand.
+checked: it is not drained or removed from etcd, and `talops` does not configure
+the new server. Apply its config by hand; its old member is removed by Talos if
+the hostname is the same, and otherwise by hand (see `terraform/README.md`,
+"Replaced control planes").
 
 ## Design Decisions
 

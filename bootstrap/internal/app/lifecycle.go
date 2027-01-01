@@ -16,6 +16,7 @@ import (
 	"github.com/jdwlabs/infrastructure/bootstrap/internal/talos"
 	"github.com/jdwlabs/infrastructure/bootstrap/internal/terraform"
 	"github.com/jdwlabs/infrastructure/bootstrap/internal/types"
+	etcdres "github.com/siderolabs/talos/pkg/machinery/resources/etcd"
 	"go.uber.org/zap"
 )
 
@@ -157,7 +158,7 @@ func (app *App) planDepartingNodes(ctx context.Context, infraPlan *terraform.Pla
 		}
 		app.printDepartingNodes(deployed, plan)
 	}
-	app.printReplacedControlPlanes(deployed, replaced)
+	app.printReplacedControlPlanes(deployed, replaced, removal.replacedMembers)
 
 	return func(ctx context.Context) error {
 		return app.removeDepartingNodes(ctx, stateMgr, deployed, plan, replaced, k8sClient, nodes)
@@ -215,14 +216,18 @@ func (app *App) checkDestroyedControlPlanes(ctx context.Context, infraPlan *terr
 	if err != nil {
 		return nil, err
 	}
-	check := func(ctx context.Context) error {
-		_, err := checkControlPlaneRemoval(ctx, app.removalAPI(talosClient), deployed.ControlPlanes, nil, destroyed)
-		return err
+	checked := func(ctx context.Context) (controlPlaneRemoval, error) {
+		return checkControlPlaneRemoval(ctx, app.removalAPI(talosClient), deployed.ControlPlanes, nil, destroyed)
 	}
-	if err := check(ctx); err != nil {
+	removal, err := checked(ctx)
+	if err != nil {
 		return nil, err
 	}
-	app.printReplacedControlPlanes(deployed, destroyed)
+	check := func(ctx context.Context) error {
+		_, err := checked(ctx)
+		return err
+	}
+	app.printReplacedControlPlanes(deployed, destroyed, removal.replacedMembers)
 	return check, nil
 }
 
@@ -322,17 +327,35 @@ func replacedControlPlanes(deleted map[types.VMID]types.Role, deployed *types.Cl
 	return replaced
 }
 
-func (app *App) printReplacedControlPlanes(deployed *types.ClusterState, replaced []types.VMID) {
+// printReplacedControlPlanes says what is left to do by hand for the control
+// planes a plan destroys though they stay in the cluster.
+func (app *App) printReplacedControlPlanes(deployed *types.ClusterState, replaced []types.VMID, members map[types.VMID]uint64) {
 	if len(replaced) == 0 {
 		return
 	}
-	_, _ = fmt.Fprintln(app.Session.Console, "\nThese control planes are destroyed without leaving etcd. "+
-		"Their etcd members are not removed; remove them by hand afterwards:")
+	configs := state.NewManager(app.Cfg, app.Logger)
+	line := func(format string, args ...any) { _, _ = fmt.Fprintf(app.Session.Console, format+"\n", args...) }
+	line("\nThese control planes are destroyed without leaving etcd. Their etcd members are not removed by talops:")
+	for _, node := range deployed.ControlPlanes {
+		if !slices.Contains(replaced, node.VMID) {
+			continue
+		}
+		member := "no etcd member"
+		if id, ok := members[node.VMID]; ok {
+			member = "old etcd member " + etcdres.FormatMemberID(id)
+		}
+		line("  - control-plane VMID %d (%s), %s", node.VMID, node.IP, member)
+	}
+	line("\ntalops does not configure a replaced server. Once its VM runs, apply its config at its new address:")
 	for _, node := range deployed.ControlPlanes {
 		if slices.Contains(replaced, node.VMID) {
-			_, _ = fmt.Fprintf(app.Session.Console, "  - control-plane VMID %d (%s)\n", node.VMID, node.IP)
+			line("  talosctl -n <address> apply-config --insecure --file %s",
+				configs.NodeConfigPath(node.VMID, types.RoleControlPlane))
 		}
 	}
+	line("\nTalos removes an old member with the same hostname as the new server joins. Afterwards run " +
+		"`talosctl -n <a running control plane> etcd members`.\nRemove only an old ID listed above, if it is " +
+		"still there, and no other:\n  talosctl -n <a running control plane> etcd remove-member <id>")
 }
 
 // removeDepartingNodes drains, deregisters and resets the nodes in plan,

@@ -267,7 +267,7 @@ in the record.
 
 It also covers a control plane the plan replaces, or that `talops infra deploy`
 destroys. Neither is drained or taken out of etcd, so its member stays behind and
-counts towards the majority until you remove it by hand. The plan must leave at
+counts towards the majority until it is removed (see below). The plan must leave at
 least one recorded control plane alone, so the only control plane of a cluster
 cannot be replaced this way. `infra deploy` also refuses to delete a control
 plane VM the bootstrap record does not list, unless given
@@ -275,6 +275,22 @@ plane VM the bootstrap record does not list, unless given
 
 A replaced control plane that is no etcd member does not count, and destroying
 one is not held up: it cannot cost quorum.
+
+### Replaced control planes
+
+`talops` does not configure a server it replaced: the record still lists it, so
+`up` and `reconcile` take it for configured. Apply its config yourself, and do so
+before replacing the next one:
+
+    talosctl -n <its address> apply-config --insecure \
+      --file clusters/<cluster>/nodes/node-control-plane-<vmid>.yaml
+
+Talos removes an old etcd member with the same hostname as a server joins.
+Generated hostnames differ between servers, so afterwards look with
+`talosctl -n <a running control plane> etcd members`. If the old member ID that
+`talops` printed is still there, remove that ID and no other:
+`talosctl -n <a running control plane> etcd remove-member <id>`. Never remove one
+that `etcd status` of a running server reports.
 
 ### Lost etcd quorum
 
