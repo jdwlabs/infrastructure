@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"testing"
 
@@ -131,4 +132,40 @@ func TestDestroyRecovery_AfterThePowerOff(t *testing.T) {
 	assert.Contains(t, out, "qm start 300")
 	assert.Contains(t, out, "talops down --destroy-unrecorded-vms --skip-drain")
 	assert.NotContains(t, out, "--clear-record")
+}
+
+// Terraform's guard is gone with the block that declared it; talops keeps its own.
+func TestRunInfraDestroy_PlanDeletingAnotherMachineIsRefused(t *testing.T) {
+	for name, address := range map[string]string{"devbox": devVMAddress, "haproxy": haproxyAddress} {
+		for _, force := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s force=%v", name, force), func(t *testing.T) {
+				c := newLiveCluster(t)
+				c.set(t, "plan.json", destroyPlanJSON(t, cp0Address, worker0Address, worker1Address, address))
+				before := c.state(t)
+
+				err := c.app.RunInfraDestroy(context.Background(), c.app.Cfg.TerraformDir, force, true)
+
+				require.ErrorContains(t, err, "machine(s) that are no Talos nodes: "+address)
+				c.requireUntouched(t, before)
+			})
+		}
+	}
+}
+
+// The VMs powered off are the ones that were checked, not a fresh reading.
+func TestRunDown_PowersOffOnlyTheCheckedVMs(t *testing.T) {
+	c := newLiveCluster(t)
+	// No address for the VMs' node, so nothing is actually dialled.
+	c.app.Cfg.ProxmoxSSHHost = "unused"
+	c.app.Cfg.ProxmoxNodeIPs = map[string]net.IP{"elsewhere": net.ParseIP("192.0.2.1")}
+
+	require.NoError(t, c.app.RunDown(context.Background(), true, false))
+
+	reads := 0
+	for _, call := range c.calls(t) {
+		if call == "terraform show -json" {
+			reads++
+		}
+	}
+	assert.Equal(t, 1, reads, "the state was read again for the power-off")
 }

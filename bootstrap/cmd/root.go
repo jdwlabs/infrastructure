@@ -312,8 +312,8 @@ func infraDestroyCmd(a *app.App) *cobra.Command {
 		Use:   "destroy",
 		Short: "Destroy cluster infrastructure",
 		Long: `Destroy everything Terraform manages. The Talos VMs in the state and in the
-plan must match the bootstrap record, with or without --force and
---auto-approve.`,
+plan must match the bootstrap record, and a plan that deletes any other VM is
+refused, with or without --force and --auto-approve.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx, cancel := signalContext()
 			defer cancel()

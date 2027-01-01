@@ -442,11 +442,30 @@ func (app *App) checkPlannedVMs(plan *terraform.PlanOutput, opts destroyOptions)
 		}
 	}
 	if len(unrecorded) == 0 || opts.allowUnrecorded {
-		return nil
+		return refuseOtherMachines(plan)
 	}
 	slices.Sort(unrecorded)
 	return fmt.Errorf("destroy plan deletes Talos VM(s) %v that the bootstrap record of cluster %q does not list; "+
 		"nothing was destroyed", unrecorded, app.Cfg.ClusterName)
+}
+
+// refuseOtherMachines refuses a destroy plan that deletes a machine which is no
+// Talos node. Those hold data that exists nowhere else, and Terraform's own
+// guard goes with the line or block that declares it. No flag overrides this.
+func refuseOtherMachines(plan *terraform.PlanOutput) error {
+	var others []string
+	for _, rc := range plan.ResourceChanges {
+		machine := strings.Contains(rc.Address, "proxmox_virtual_environment_vm.") ||
+			strings.Contains(rc.Address, "proxmox_virtual_environment_container.")
+		if machine && !inTargets(rc.Address, talosNodeTargets) && slices.Contains(rc.Change.Actions, "delete") {
+			others = append(others, rc.Address)
+		}
+	}
+	if len(others) == 0 {
+		return nil
+	}
+	return fmt.Errorf("destroy plan deletes machine(s) that are no Talos nodes: %s; nothing was destroyed. "+
+		"`talops down` destroys the cluster and keeps them", strings.Join(others, ", "))
 }
 
 // unreadableState adds what to do when Terraform cannot say what exists.
@@ -628,7 +647,8 @@ func (app *App) destroyInfra(ctx context.Context, tfDir string, opts destroyOpti
 
 	// Graceful VM shutdown
 	if opts.graceful && !force {
-		progress.poweredOff = app.shutdownVMs(ctx, runner, opts.targets)
+		// Only the VMs that were held to the record, whatever the state says now.
+		progress.poweredOff = app.shutdownVMs(ctx, vms)
 	}
 
 	if err := ctx.Err(); err != nil {
@@ -859,7 +879,7 @@ func vmsToStop(stateOutput *terraform.StateOutput, targets []string) []stateVM {
 }
 
 // shutdownVMs reports whether it told any VM to stop.
-func (app *App) shutdownVMs(ctx context.Context, runner *terraform.Runner, targets []string) (stopped bool) {
+func (app *App) shutdownVMs(ctx context.Context, vms []stateVM) (stopped bool) {
 	cfg := app.Cfg
 	stateMgr := state.NewManager(cfg, app.Logger)
 	if err := stateMgr.ResolveTFVarsPath(); err != nil {
@@ -876,13 +896,6 @@ func (app *App) shutdownVMs(ctx context.Context, runner *terraform.Runner, targe
 		return stopped
 	}
 
-	stateOutput, err := runner.ShowStateJSON(ctx)
-	if err != nil {
-		app.Logger.Warn("could not read state for VM shutdown", zap.Error(err))
-		return stopped
-	}
-
-	vms := vmsToStop(stateOutput, targets)
 	if len(vms) == 0 {
 		app.Logger.Debug("no VM resources found in state, skipping graceful shutdown")
 		return stopped
