@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -358,7 +359,12 @@ func (app *App) removeNodeFromCluster(
 	etcdMember bool,
 ) error {
 	nodeName, drainErr := k8sClient.GetNodeNameByIP(ctx, nodeIP)
-	if drainErr == nil {
+	switch {
+	case errors.Is(drainErr, kubectl.ErrNodeNotFound):
+		// As after a run that stopped before it could record the removal.
+		app.Logger.Warn("node is not in Kubernetes, nothing to drain", zap.Int("vmid", int(vmid)))
+		drainErr = nil
+	case drainErr == nil:
 		drainErr = k8sClient.DrainNode(ctx, nodeName)
 	}
 
@@ -701,6 +707,10 @@ func (app *App) drainAllNodes(ctx context.Context) error {
 			continue
 		}
 		nodeName, err := k8sClient.GetNodeNameByIP(ctx, node.IP)
+		if errors.Is(err, kubectl.ErrNodeNotFound) {
+			app.Logger.Warn("node is not in Kubernetes, nothing to drain", zap.Int("vmid", int(node.VMID)))
+			continue
+		}
 		if err != nil {
 			app.Logger.Warn("could not resolve node name", zap.Int("vmid", int(node.VMID)), zap.Error(err))
 			failCount++
