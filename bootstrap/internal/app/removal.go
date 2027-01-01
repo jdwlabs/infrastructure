@@ -63,6 +63,8 @@ func requireAddresses(deployed *types.ClusterState, plan *types.ReconcilePlan) e
 	return nil
 }
 
+const lostQuorumGuide = `"Lost etcd quorum" in terraform/README.md`
+
 // etcdProbeTimeout bounds each question to a control plane. A hung node must
 // count as one that does not answer rather than stall the run.
 var etcdProbeTimeout = 10 * time.Second
@@ -169,8 +171,9 @@ func checkControlPlaneRemoval(
 		failures = append(failures, fmt.Errorf("VMID %d: %w", cp.VMID, err))
 	}
 	if removal.endpoint == nil {
-		return refuse("no staying control plane answered for etcd: %w. "+
-			"Bring one back and run again", errors.Join(failures...))
+		return refuse("no staying control plane answered for etcd: %w. Bring one back and run again. "+
+			"If etcd has lost its quorum for good, recover it first: see %s",
+			errors.Join(failures...), lostQuorumGuide)
 	}
 
 	// A member the record does not have makes the count wrong, and may be a
@@ -193,6 +196,21 @@ func checkControlPlaneRemoval(
 	removal.gone = make(map[types.VMID]bool)
 	for _, cp := range leaving {
 		if _, ok := talos.FindEtcdMember(members, cp.IP); !ok {
+			removal.gone[cp.VMID] = true
+		}
+	}
+	// A replaced one is no member only if none is listed at its address and it
+	// does not answer as a listed one. Every member has a record, checked above.
+	for _, cp := range recorded {
+		if !slices.Contains(replaced, cp.VMID) || cp.IP == nil {
+			continue
+		}
+		_, listedThere := talos.FindEtcdMember(members, cp.IP)
+		status, answers := statuses[cp.VMID]
+		answersAsMember := answers && slices.ContainsFunc(members, func(member talos.EtcdMember) bool {
+			return member.ID == status.MemberID
+		})
+		if !listedThere && !answersAsMember {
 			removal.gone[cp.VMID] = true
 		}
 	}
@@ -235,15 +253,17 @@ func checkControlPlaneRemoval(
 		}
 		if err := talos.RemovalQuorum(after+1, count); err != nil {
 			return refuse("removal %d/%d, VMID %d: %w. Not answering: %s. "+
-				"Bring those back, or keep more control planes in the tfvars, then run again",
-				i+1, len(toRemove), vmid, err, cmp.Or(strings.Join(notAnswering, ", "), "none"))
+				"Bring those back, or keep more control planes in the tfvars, then run again. "+
+				"If etcd has lost its quorum for good, recover it first: see %s",
+				i+1, len(toRemove), vmid, err, cmp.Or(strings.Join(notAnswering, ", "), "none"), lostQuorumGuide)
 		}
 		healthy = after
 		count--
 	}
 
 	// Terraform destroys these together, and their members stay behind.
-	if len(replaced) == 0 {
+	// Destroying a server that is no member cannot cost quorum.
+	if !slices.ContainsFunc(replaced, func(vmid types.VMID) bool { return !removal.gone[vmid] }) {
 		return removal, nil
 	}
 	for _, vmid := range replaced {
@@ -254,8 +274,8 @@ func checkControlPlaneRemoval(
 	if needed := count/2 + 1; healthy < needed {
 		return refuse("replacing VMID(s) %v would violate etcd quorum: %d of %d members would still answer, "+
 			"%d are needed. Not answering now: %s. Bring those back, or replace one control plane at a time "+
-			"and let it rejoin first", replaced, healthy, count, needed,
-			cmp.Or(strings.Join(notAnswering, ", "), "none"))
+			"and let it rejoin first. If etcd has lost its quorum for good, recover it first: see %s",
+			replaced, healthy, count, needed, cmp.Or(strings.Join(notAnswering, ", "), "none"), lostQuorumGuide)
 	}
 	return removal, nil
 }
