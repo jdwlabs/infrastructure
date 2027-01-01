@@ -10,15 +10,37 @@ import (
 // stallLimit is how long a stopping run waits on a terminal that takes nothing.
 var stallLimit = 5 * time.Second
 
-var (
-	stopping     = make(chan struct{})
-	stoppingOnce sync.Once
-)
+// stop counts who has asked for terminal writes to stop waiting. Its channel
+// is closed while anyone does.
+var stop = struct {
+	sync.Mutex
+	holders int
+	ch      chan struct{}
+}{ch: make(chan struct{})}
 
 // StopWaitingForTerminal makes terminal writes give up on a reader that has
-// stopped reading. Until then they block, so that a pager loses nothing.
-func StopWaitingForTerminal() {
-	stoppingOnce.Do(func() { close(stopping) })
+// stopped reading, until resume is called. Otherwise they block, so that a
+// pager loses nothing. A caller that is ending the run never calls resume.
+func StopWaitingForTerminal() (resume func()) {
+	stop.Lock()
+	defer stop.Unlock()
+	if stop.holders == 0 {
+		close(stop.ch)
+	}
+	stop.holders++
+	return sync.OnceFunc(func() {
+		stop.Lock()
+		defer stop.Unlock()
+		if stop.holders--; stop.holders == 0 {
+			stop.ch = make(chan struct{})
+		}
+	})
+}
+
+func stopping() <-chan struct{} {
+	stop.Lock()
+	defer stop.Unlock()
+	return stop.ch
 }
 
 // terminalWriter reports every write as done. A terminal or pipe that is closed
@@ -55,7 +77,7 @@ func (t *terminalWriter) await() bool {
 	if !t.stalled {
 		select {
 		case <-t.pending:
-		case <-stopping:
+		case <-stopping():
 			limit = time.After(stallLimit)
 		}
 	}

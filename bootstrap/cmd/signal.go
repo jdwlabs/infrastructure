@@ -5,6 +5,8 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+
+	"github.com/jdwlabs/infrastructure/bootstrap/internal/logging"
 )
 
 // brokenPipe is never read. Being notified of SIGPIPE is what turns a write to
@@ -22,5 +24,13 @@ func signalContext() (context.Context, context.CancelFunc) {
 	// Never undone: the error report and the vault seal are still to be
 	// written after the command returns.
 	signal.Notify(brokenPipe, syscall.SIGPIPE)
+	// The operator's own stop, unlike a time limit, ends the run, so nothing
+	// waits for a paused pager from here on.
+	stopped := make(chan os.Signal, 1)
+	signal.Notify(stopped, stopOn...)
+	go func() {
+		<-stopped
+		logging.StopWaitingForTerminal()
+	}()
 	return signal.NotifyContext(context.Background(), stopOn...)
 }
