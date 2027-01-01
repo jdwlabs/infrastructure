@@ -15,8 +15,8 @@ import (
 	etcdres "github.com/siderolabs/talos/pkg/machinery/resources/etcd"
 )
 
-// removalTalos is the part of the Talos API that taking a node out of the
-// cluster needs.
+// removalTalos is the part of the Talos API that changing a node, or taking it
+// out of the cluster, needs.
 type removalTalos interface {
 	GetEtcdMembers(ctx context.Context, endpoint net.IP) ([]talos.EtcdMember, error)
 	GetEtcdStatus(ctx context.Context, ip net.IP) (talos.EtcdStatus, error)
@@ -25,9 +25,12 @@ type removalTalos interface {
 	ResetNode(ctx context.Context, ip net.IP, graceful bool) error
 	NodeVersion(ctx context.Context, ip net.IP) (string, error)
 	SystemUUID(ctx context.Context, ip net.IP) (string, error)
+	MaintenanceSystemUUID(ctx context.Context, ip net.IP) (string, error)
+	ApplyConfig(ctx context.Context, ip net.IP, configPath string, insecure bool) error
+	ApplyConfigWithRetry(ctx context.Context, ip net.IP, configPath string, role types.Role, maxAttempts int, proof talos.Proof) error
 }
 
-// removalAPI is the Talos API that node removals go through.
+// removalAPI is the Talos API that changes to nodes go through.
 func (app *App) removalAPI(client *talos.Client) removalTalos {
 	if app.removalTalos != nil {
 		return app.removalTalos

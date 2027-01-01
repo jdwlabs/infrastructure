@@ -630,7 +630,9 @@ five Proxmox nodes without copying data — this is the key benefit over the per
 3. talops reconcile detects new VMIDs
 4. Discover IPs for new nodes
 5. Generate join configs
-6. Apply configs to new nodes
+6. Apply configs to new nodes, each only once the machine at the address has
+   given the VM's SMBIOS UUID (also required before an existing node is
+   reconfigured)
 7. Update HAProxy with new backends
 8. Update state file
 ```
