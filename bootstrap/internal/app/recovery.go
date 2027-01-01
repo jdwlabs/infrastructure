@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"io"
+	"net"
 	"slices"
 	"strings"
 
@@ -76,4 +77,85 @@ func sortedNodeNames(nodeNames map[types.VMID]string) []string {
 	}
 	slices.Sort(names)
 	return names
+}
+
+// touchedNode is a node a removal has drained or taken out of the cluster.
+type touchedNode struct {
+	vmid types.VMID
+	ip   net.IP
+	name string
+	// left: taken out of the cluster, whether or not its machine was reset.
+	left, reset bool
+}
+
+// noteTouched records that a removal changed a node, for the recovery steps.
+func (app *App) noteTouched(node touchedNode) {
+	for i := range app.touched {
+		if app.touched[i].vmid == node.vmid {
+			app.touched[i] = node
+			return
+		}
+	}
+	app.touched = append(app.touched, node)
+}
+
+// printRemovalRecovery is what to do after a run stops once it has drained or
+// reset nodes it was removing. again is the command that finishes the removal.
+func (app *App) printRemovalRecovery(again string) {
+	if len(app.touched) == 0 {
+		return
+	}
+	w := app.Session.Console
+	line := func(format string, args ...any) { _, _ = fmt.Fprintf(w, format+"\n", args...) }
+	describe := func(node touchedNode) {
+		if node.name == "" {
+			line("  VMID %d (%s)", node.vmid, node.ip)
+			return
+		}
+		line("  VMID %d (%s, Kubernetes node %s)", node.vmid, node.ip, node.name)
+	}
+
+	var cordoned, gone []touchedNode
+	for _, node := range app.touched {
+		if node.left {
+			gone = append(gone, node)
+		} else {
+			cordoned = append(cordoned, node)
+		}
+	}
+
+	line("\nHOW TO RECOVER")
+	if len(cordoned) > 0 {
+		line("\nNot removed, but possibly left cordoned:")
+		var names []string
+		for _, node := range cordoned {
+			describe(node)
+			names = append(names, node.name)
+		}
+		app.printUncordon(w, names)
+	}
+	if len(gone) > 0 {
+		// A machine that did not answer, or refused, still holds its configuration.
+		for _, group := range []struct {
+			title string
+			reset bool
+		}{{"Already reset and taken out of the cluster:", true}, {"Taken out of the cluster but NOT reset:", false}} {
+			nodes := slices.DeleteFunc(slices.Clone(gone), func(n touchedNode) bool { return n.reset != group.reset })
+			if len(nodes) == 0 {
+				continue
+			}
+			line("\n%s", group.title)
+			for _, node := range nodes {
+				describe(node)
+			}
+		}
+		line("\nTo finish the removal, run:")
+		line("  %s", again)
+		line("\nTo take one back instead, keep it in the tfvars, start its VM if it is off, and reconcile." +
+			"\nA VM Terraform already destroyed needs `talops up`.")
+		for _, node := range gone {
+			line("  qm start %d    (on the Proxmox host that has it)", node.vmid)
+		}
+		line("  talops reconcile")
+	}
 }

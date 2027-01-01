@@ -603,7 +603,12 @@ func (app *App) executePlan(
 	// group has already absorbed. It still fails the run, once everything else
 	// is done, so the divergence is never the thing nobody noticed.
 	var lbDivergence error
+	// Only this run's removals: the VMs of earlier ones in `up` are gone by now.
+	app.touched = nil
 	defer func() {
+		if err != nil {
+			app.printRemovalRecovery("talops reconcile")
+		}
 		if err == nil {
 			err = lbDivergence
 		}

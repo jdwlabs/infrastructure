@@ -29,8 +29,10 @@ func (app *App) RunUp(ctx context.Context, skipInfra bool) error {
 		if err != nil {
 			return err
 		}
+		app.touched = nil
 		proceed, err := app.deployInfra(ctx, tfDir, false, app.planDepartingNodes)
 		if err != nil {
+			app.printRemovalRecovery("talops up")
 			return fmt.Errorf("up: infrastructure deploy failed: %w", err)
 		}
 		if !proceed {
@@ -513,6 +515,7 @@ func (app *App) removeNodeFromCluster(
 		drainErr = nil
 	case drainErr == nil:
 		progress.name, progress.state = nodeName, "may be cordoned, the drain did not finish"
+		app.noteTouched(touchedNode{vmid: vmid, ip: nodeIP, name: nodeName})
 		drainErr = k8sClient.DrainNode(ctx, nodeName)
 		if drainErr == nil {
 			progress.state = "drained and still cordoned"
@@ -572,14 +575,17 @@ func (app *App) removeNodeFromCluster(
 		// Resetting by address would hit whatever holds it next.
 		app.Logger.Warn("the machine did not answer, so nothing at its address was reset",
 			zap.Int("vmid", int(vmid)), zap.String("ip", nodeIP.String()))
+		app.noteTouched(touchedNode{vmid: vmid, ip: nodeIP, name: nodeName, left: true})
 		return nil
 	}
-	if err := talosClient.ResetNode(ctx, nodeIP, true); err != nil {
-		app.Logger.Warn("graceful reset failed, trying forced", zap.Int("vmid", int(vmid)), zap.Error(err))
-		if err := talosClient.ResetNode(ctx, nodeIP, false); err != nil {
-			app.Logger.Warn("forced reset also failed", zap.Int("vmid", int(vmid)), zap.Error(err))
+	resetErr := talosClient.ResetNode(ctx, nodeIP, true)
+	if resetErr != nil {
+		app.Logger.Warn("graceful reset failed, trying forced", zap.Int("vmid", int(vmid)), zap.Error(resetErr))
+		if resetErr = talosClient.ResetNode(ctx, nodeIP, false); resetErr != nil {
+			app.Logger.Warn("forced reset also failed", zap.Int("vmid", int(vmid)), zap.Error(resetErr))
 		}
 	}
+	app.noteTouched(touchedNode{vmid: vmid, ip: nodeIP, name: nodeName, left: true, reset: resetErr == nil})
 	progress.state = "reset, still in the record"
 	return nil
 }
