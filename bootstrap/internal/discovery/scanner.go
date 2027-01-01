@@ -25,10 +25,20 @@ type Scanner struct {
 	sshConfig *ssh.ClientConfig
 	nodeIPs   map[string]net.IP
 
-	// Connection pool: one persistent client per Proxmox host IP
+	// Connection pool: one persistent client per Proxmox host IP. connMu guards
+	// the maps and is never held while a host is spoken to; hostMu serializes
+	// that per host, so one that hangs holds up no other.
 	connMu   sync.Mutex
 	connPool map[string]*ssh.Client
+	hostMu   map[string]*sync.Mutex
 }
+
+// connectTimeout bounds getting a usable connection to a host, the SSH
+// handshake included. A variable so tests need not wait it out.
+var connectTimeout = 10 * time.Second
+
+// dialSSH is a variable so a test can stand in for a host that hangs.
+var dialSSH = dialContext
 
 // NewScanner creates a new discovery scanner.
 // If insecure SSH is false, host keys are verified against ~/.ssh/known_hosts.
@@ -41,7 +51,7 @@ func NewScanner(sshUser string, nodeIPs map[string]net.IP, insecureSSH bool) *Sc
 			User:            sshUser,
 			Auth:            []ssh.AuthMethod{},
 			HostKeyCallback: hostKeyCallback,
-			Timeout:         10 * time.Second,
+			Timeout:         connectTimeout,
 		},
 		nodeIPs:  nodeIPs,
 		connPool: make(map[string]*ssh.Client),
@@ -59,10 +69,14 @@ func (s *Scanner) getConn(ip net.IP) (*ssh.Client, error) {
 func (s *Scanner) getConnContext(ctx context.Context, ip net.IP) (*ssh.Client, error) {
 	addr := fmt.Sprintf("%s:22", ip)
 
-	s.connMu.Lock()
-	defer s.connMu.Unlock()
+	lock := s.hostLock(addr)
+	lock.Lock()
+	defer lock.Unlock()
 
-	if c, ok := s.connPool[addr]; ok {
+	ctx, cancel := context.WithTimeout(ctx, connectTimeout)
+	defer cancel()
+
+	if c, ok := s.pooled(addr); ok {
 		// Probe with a lightweight no-op to confirm the connection is still alive
 		stop := context.AfterFunc(ctx, func() { _ = c.Close() })
 		_, _, err := c.SendRequest("keepalive@openssh.com", true, nil)
@@ -71,7 +85,7 @@ func (s *Scanner) getConnContext(ctx context.Context, ip net.IP) (*ssh.Client, e
 		}
 		// Stale connection - discard and re-dial below
 		_ = c.Close()
-		delete(s.connPool, addr)
+		s.setPooled(addr, nil)
 	}
 
 	if err := ctx.Err(); err != nil {
@@ -84,12 +98,42 @@ func (s *Scanner) getConnContext(ctx context.Context, ip net.IP) (*ssh.Client, e
 	cfg := *s.sshConfig
 	cfg.HostKeyAlgorithms = sshutil.HostKeyAlgorithms(addr)
 
-	c, err := dialContext(ctx, addr, &cfg)
+	c, err := dialSSH(ctx, addr, &cfg)
 	if err != nil {
 		return nil, fmt.Errorf("ssh dial %s: %w", addr, err)
 	}
-	s.connPool[addr] = c
+	s.setPooled(addr, c)
 	return c, nil
+}
+
+func (s *Scanner) hostLock(addr string) *sync.Mutex {
+	s.connMu.Lock()
+	defer s.connMu.Unlock()
+	if s.hostMu == nil {
+		s.hostMu = make(map[string]*sync.Mutex)
+	}
+	if s.hostMu[addr] == nil {
+		s.hostMu[addr] = &sync.Mutex{}
+	}
+	return s.hostMu[addr]
+}
+
+func (s *Scanner) pooled(addr string) (*ssh.Client, bool) {
+	s.connMu.Lock()
+	defer s.connMu.Unlock()
+	c, ok := s.connPool[addr]
+	return c, ok
+}
+
+// setPooled keeps c for addr, or forgets the host's connection if c is nil.
+func (s *Scanner) setPooled(addr string, c *ssh.Client) {
+	s.connMu.Lock()
+	defer s.connMu.Unlock()
+	if c == nil {
+		delete(s.connPool, addr)
+		return
+	}
+	s.connPool[addr] = c
 }
 
 func dialContext(ctx context.Context, addr string, cfg *ssh.ClientConfig) (*ssh.Client, error) {
