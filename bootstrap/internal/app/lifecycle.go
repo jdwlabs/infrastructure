@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -115,19 +116,9 @@ func (app *App) planDepartingNodes(ctx context.Context, infraPlan *terraform.Pla
 		return nil, err
 	}
 
-	// Initializing without a talosconfig generates new cluster secrets, which
-	// could never reach the running nodes.
-	talosconfig := filepath.Join(cfg.SecretsDir, "talosconfig")
-	if _, err := os.Stat(talosconfig); err != nil {
-		return nil, fmt.Errorf("talosconfig of the running cluster: %w", err)
-	}
-	talosClient := talos.NewClient(cfg)
-	talosClient.SetLogger(app.Logger)
-	if app.Session != nil && app.Session.AuditLog != nil {
-		talosClient.SetAuditLogger(app.Session.AuditLog)
-	}
-	if err := talosClient.Initialize(ctx); err != nil {
-		return nil, fmt.Errorf("initialize talos client: %w", err)
+	talosClient, err := app.runningClusterTalos(ctx)
+	if err != nil {
+		return nil, err
 	}
 	nodes := app.removalAPI(talosClient)
 
@@ -171,6 +162,68 @@ func (app *App) planDepartingNodes(ctx context.Context, infraPlan *terraform.Pla
 	return func(ctx context.Context) error {
 		return app.removeDepartingNodes(ctx, stateMgr, deployed, plan, replaced, k8sClient, nodes)
 	}, nil
+}
+
+// runningClusterTalos is a Talos client for the cluster the record describes.
+func (app *App) runningClusterTalos(ctx context.Context) (*talos.Client, error) {
+	// Initializing without a talosconfig generates new cluster secrets, which
+	// could never reach the running nodes.
+	talosconfig := filepath.Join(app.Cfg.SecretsDir, "talosconfig")
+	if _, err := os.Stat(talosconfig); err != nil {
+		return nil, fmt.Errorf("talosconfig of the running cluster: %w", err)
+	}
+	talosClient := talos.NewClient(app.Cfg)
+	talosClient.SetLogger(app.Logger)
+	if app.Session != nil && app.Session.AuditLog != nil {
+		talosClient.SetAuditLogger(app.Session.AuditLog)
+	}
+	if err := talosClient.Initialize(ctx); err != nil {
+		return nil, fmt.Errorf("initialize talos client: %w", err)
+	}
+	return talosClient, nil
+}
+
+// checkDestroyedControlPlanes vets a plan for `infra deploy`, which takes no
+// node out of the cluster: every control plane VM the plan deletes leaves its
+// etcd member behind.
+func (app *App) checkDestroyedControlPlanes(ctx context.Context, infraPlan *terraform.PlanOutput) (func(context.Context) error, error) {
+	deleted, err := deletedTalosVMs(infraPlan)
+	if err != nil {
+		return nil, err
+	}
+	maps.DeleteFunc(deleted, func(_ types.VMID, role types.Role) bool { return role != types.RoleControlPlane })
+	if len(deleted) == 0 {
+		return nil, nil
+	}
+
+	if err := app.requireTFVarsCluster(); err != nil {
+		return nil, err
+	}
+	deployed, err := app.loadDeployedState(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := app.checkDeletionsRecorded(deleted, deployed); err != nil {
+		return nil, err
+	}
+	destroyed := replacedControlPlanes(deleted, deployed, nil)
+	if !deployed.BootstrapCompleted || len(destroyed) == 0 {
+		return nil, nil
+	}
+
+	talosClient, err := app.runningClusterTalos(ctx)
+	if err != nil {
+		return nil, err
+	}
+	check := func(ctx context.Context) error {
+		_, err := checkControlPlaneRemoval(ctx, app.removalAPI(talosClient), deployed.ControlPlanes, nil, destroyed)
+		return err
+	}
+	if err := check(ctx); err != nil {
+		return nil, err
+	}
+	app.printReplacedControlPlanes(deployed, destroyed)
+	return check, nil
 }
 
 // checkDeletionsRecorded refuses a plan that deletes a Talos VM the bootstrap
@@ -273,7 +326,7 @@ func (app *App) printReplacedControlPlanes(deployed *types.ClusterState, replace
 	if len(replaced) == 0 {
 		return
 	}
-	_, _ = fmt.Fprintln(app.Session.Console, "\nThese control planes are destroyed and created again. "+
+	_, _ = fmt.Fprintln(app.Session.Console, "\nThese control planes are destroyed without leaving etcd. "+
 		"Their etcd members are not removed; remove them by hand afterwards:")
 	for _, node := range deployed.ControlPlanes {
 		if slices.Contains(replaced, node.VMID) {

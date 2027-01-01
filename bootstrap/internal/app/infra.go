@@ -111,7 +111,7 @@ func filterTargets(addresses, targets []string) []string {
 }
 
 func (app *App) RunInfraDeploy(ctx context.Context, tfDir string, skipPlan bool) error {
-	_, err := app.deployInfra(ctx, tfDir, skipPlan, nil)
+	_, err := app.deployInfra(ctx, tfDir, skipPlan, app.checkDestroyedControlPlanes)
 	return err
 }
 

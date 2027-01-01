@@ -238,7 +238,7 @@ type Config struct {
 	LogDir           string `json:"log_dir"`
 	NoColor          bool   `json:"no_color"`
 
-	// DestroyUnrecordedVMs lets `down` and `up` destroy VMs the bootstrap record does not list.
+	// DestroyUnrecordedVMs lets `down`, `up` and `infra deploy` destroy VMs the bootstrap record does not list.
 	DestroyUnrecordedVMs bool
 	// AllowFailedDrain lets a node be removed or destroyed although its drain failed.
 	AllowFailedDrain bool
