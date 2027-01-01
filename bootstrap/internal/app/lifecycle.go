@@ -158,6 +158,9 @@ func (app *App) planDepartingNodes(ctx context.Context, infraPlan *terraform.Pla
 		}
 	}
 
+	if err := app.identifyDeparting(ctx, k8sClient, nodes, deployed, plan); err != nil {
+		return nil, err
+	}
 	app.printDepartingNodes(deployed, plan)
 
 	return func(ctx context.Context) error {
@@ -276,6 +279,11 @@ func (app *App) removeDepartingNodes(
 		return err
 	}
 
+	// Again, and for all of them, since the answer to the question may have come late.
+	if err := app.identifyDeparting(ctx, k8sClient, nodes, deployed, plan); err != nil {
+		return err
+	}
+
 	// Taken before the record shrinks: a node whose deletion failed is still listed.
 	recorded := recordedAddresses(deployed)
 
@@ -370,7 +378,11 @@ func (app *App) removeNodeFromCluster(
 		}
 	}
 
-	nodeName, drainErr := k8sClient.NodeToDrain(ctx, nodeIP, recorded)
+	identity, err := app.identifyNode(ctx, k8sClient, talosClient, vmid, nodeIP, recorded)
+	if err != nil {
+		return err
+	}
+	nodeName, drainErr := identity.name, identity.lookupErr
 	switch {
 	case errors.Is(drainErr, kubectl.ErrNodeGone):
 		// As after a run that stopped before it could record the removal.
@@ -386,8 +398,8 @@ func (app *App) removeNodeFromCluster(
 	if drainErr != nil {
 		if !app.Cfg.AllowFailedDrain {
 			return fmt.Errorf("drain VMID %d: %w; the node is not removed and may be left cordoned. Run the command "+
-				"again first, as pods may only need longer, or raise --drain-timeout. To remove it undrained, "+
-				"pass --allow-failed-drain", vmid, drainErr)
+				"again first, as pods may only need longer, or raise --drain-timeout. To remove it undrained, pass --allow-failed-drain",
+				vmid, drainErr)
 		}
 		app.Logger.Warn("removing an undrained node", zap.Int("vmid", int(vmid)), zap.Error(drainErr))
 	}
@@ -399,6 +411,11 @@ func (app *App) removeNodeFromCluster(
 		if removal, err = quorum(ctx); err != nil {
 			return fmt.Errorf("after draining VMID %d, which is not removed and stays cordoned: %w", vmid, err)
 		}
+	}
+	// The address may have passed to another machine while the node drained.
+	identity, err = app.identifyNode(ctx, k8sClient, talosClient, vmid, nodeIP, recorded)
+	if err != nil {
+		return err
 	}
 	healthyEndpoint := removal.endpoint
 	etcdMember := quorum != nil && !removal.gone[vmid]
@@ -423,6 +440,12 @@ func (app *App) removeNodeFromCluster(
 		}
 	}
 
+	if !identity.confirmed {
+		// Resetting by address would hit whatever holds it next.
+		app.Logger.Warn("the machine did not answer, so nothing at its address was reset",
+			zap.Int("vmid", int(vmid)), zap.String("ip", nodeIP.String()))
+		return nil
+	}
 	if err := talosClient.ResetNode(ctx, nodeIP, true); err != nil {
 		app.Logger.Warn("graceful reset failed, trying forced", zap.Int("vmid", int(vmid)), zap.Error(err))
 		if err := talosClient.ResetNode(ctx, nodeIP, false); err != nil {
@@ -576,6 +599,10 @@ func (app *App) RunDown(ctx context.Context, skipDrain, force bool) error {
 				return nil
 			}
 			if !app.Cfg.AllowFailedDrain {
+				if errors.Is(err, errIdentity) {
+					return fmt.Errorf("%w\nNothing was destroyed. `talops down --skip-drain` destroys the VMs without "+
+						"draining; --allow-failed-drain drains only the nodes that could be identified", err)
+				}
 				return fmt.Errorf("%w; nothing was destroyed, but nodes may be left cordoned. Run the command again "+
 					"first, or raise --drain-timeout. To destroy anyway, pass --allow-failed-drain", err)
 			}
@@ -734,28 +761,44 @@ func (app *App) drainAllNodes(ctx context.Context) error {
 	}
 
 	var failCount int
+	var unproven []error
+	type drainTarget struct {
+		vmid types.VMID
+		name string
+	}
+	var targets []drainTarget
 
-	// Drain workers first, then control planes
-	allNodes := append(deployed.Workers, deployed.ControlPlanes...)
-	for _, node := range allNodes {
+	// Every node is identified before the first is drained, so a refusal changes
+	// nothing. Workers come first, then control planes.
+	for _, node := range slices.Concat(deployed.Workers, deployed.ControlPlanes) {
 		if node.IP == nil {
 			app.Logger.Warn("no recorded address, not drained", zap.Int("vmid", int(node.VMID)))
 			failCount++
 			continue
 		}
-		nodeName, err := k8sClient.NodeToDrain(ctx, node.IP, recordedAddresses(deployed))
-		if errors.Is(err, kubectl.ErrNodeGone) {
+		identity, err := app.identifyNode(ctx, k8sClient, nil, node.VMID, node.IP, recordedAddresses(deployed))
+		switch {
+		case err != nil:
+			app.Logger.Warn("not drained", zap.Int("vmid", int(node.VMID)), zap.Error(err))
+			unproven = append(unproven, err)
+		case errors.Is(identity.lookupErr, kubectl.ErrNodeGone):
 			app.Logger.Warn("node is not in Kubernetes, nothing to drain", zap.Int("vmid", int(node.VMID)))
-			continue
-		}
-		if err != nil {
-			app.Logger.Warn("could not resolve node name", zap.Int("vmid", int(node.VMID)), zap.Error(err))
+		case identity.lookupErr != nil:
+			app.Logger.Warn("could not resolve node name", zap.Int("vmid", int(node.VMID)), zap.Error(identity.lookupErr))
 			failCount++
-			continue
+		default:
+			targets = append(targets, drainTarget{node.VMID, identity.name})
 		}
-		app.Logger.Info("draining node", zap.String("node", nodeName), zap.Int("vmid", int(node.VMID)))
-		if err := k8sClient.DrainNode(ctx, nodeName); err != nil {
-			app.Logger.Warn("drain failed", zap.String("node", nodeName), zap.Error(err))
+	}
+	if len(unproven) > 0 && !app.Cfg.AllowFailedDrain {
+		return fmt.Errorf("no node was drained: %w", errors.Join(unproven...))
+	}
+	failCount += len(unproven)
+
+	for _, target := range targets {
+		app.Logger.Info("draining node", zap.String("node", target.name), zap.Int("vmid", int(target.vmid)))
+		if err := k8sClient.DrainNode(ctx, target.name); err != nil {
+			app.Logger.Warn("drain failed", zap.String("node", target.name), zap.Error(err))
 			failCount++
 		}
 	}
