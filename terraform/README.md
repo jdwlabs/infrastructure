@@ -635,11 +635,13 @@ Do one step at a time, and stop at anything not listed as expected.
 2. `kubectl get nodes`, `talosctl -n <every control plane> etcd status` and the
    Longhorn volumes: all nodes Ready, every etcd member healthy, all volumes
    healthy.
-3. Save an etcd snapshot and copy it to a second machine.
-4. `talops infra plan`: no changes. Stop at any update, delete or replace; even an
+3. `talosctl -n <address> get machinestatus` for every node: `running` and ready.
+   A node that is not ready stops every change to the others.
+4. Save an etcd snapshot and copy it to a second machine.
+5. `talops infra plan`: no changes. Stop at any update, delete or replace; even an
    update can reboot several VMs at once, the load balancer included.
-5. `talops haproxy plan`: no drift.
-6. `talops reconcile --plan`: every node unchanged and reported as its VM. Stop at
+6. `talops haproxy plan`: no drift.
+7. `talops reconcile --plan`: every node unchanged and reported as its VM. Stop at
    BOOTSTRAP, Add, Remove or Update. Use `--plan`, not `--dry-run`: with a wrong
    record, `--dry-run` can mark the cluster as started. It changes no node, but
    rewrites local config files and pings the network from the Proxmox hosts.
@@ -650,20 +652,38 @@ Do one step at a time, and stop at anything not listed as expected.
    load balancer config without asking, so check what is served through it.
 2. Leave `up` until that has gone well. Do not use `--auto-approve`,
    `--force-reconfigure`, `--destroy-unrecorded-vms` or `--allow-failed-drain`.
-3. Try the first config change on one worker, with `reconcile --nodes`.
+3. Before any config change, compare `kubernetes_version` in the tfvars with
+   `kubectl get nodes`. Stop if they differ: `talops` does not show it, and the
+   change would also move Kubernetes to the version in the tfvars.
+4. Look at what the change contains. `talops reconcile --plan` writes the new
+   config files; then, for the one worker you start with:
+
+   ```bash
+   talosctl -n <address> apply-config --dry-run --file clusters/<cluster>/nodes/node-worker-<vmid>.yaml
+   ```
+
+   It prints the difference and changes nothing. Stop at any line you did not
+   intend.
+5. Send it to that worker only, with `reconcile --nodes`. Check it before the next.
 
 ### First upgrade
 
+Control planes first, then workers: Talos does not support a worker on a newer
+version than its control planes.
+
 1. Follow `docs/talos-upgrade.md`, one version step at a time: `talops` does not
    stop a skipped version.
-2. Choose one worker that runs no stateful workload you cannot interrupt, and
-   drain it yourself first.
-3. `talops upgrade --plan --nodes <address> --image <installer of this step>`:
+2. Start with the control plane with the lowest VMID.
+   `talops upgrade --plan --nodes <address> --image <installer of this step>`:
    exactly one node. Always give both: without `--nodes` it takes every node, and
    without `--image` the version in the tfvars.
-4. Run it without `--plan`, then check the node is Ready, not cordoned, has the
-   same extensions, and Longhorn is healthy.
-5. Then the rest, one per run, in the order the runbook gives.
+3. Run it without `--plan`, then do the runbook's checks for a control plane: same
+   address, new version, every etcd member healthy, node Ready and not cordoned,
+   same extensions, Longhorn healthy. Wait as long as the runbook says.
+4. Then the other control planes, by VMID, one per run, with the same checks.
+5. Workers only after every control plane is done, and by the runbook's own worker
+   steps, not with `talops upgrade`. Those steps are untested: begin with a worker
+   that runs no game server or database.
 
 Stop and investigate at "cannot prove which machine this is", a quorum refusal, a
 node not Ready after 10 minutes, or an unhealthy volume. After "cannot prove", do
