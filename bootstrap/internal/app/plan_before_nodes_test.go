@@ -84,6 +84,10 @@ echo "kubectl $*" >> "$here/calls"
 case "$*" in
 *"get nodes"*)
 	echo "cp-0 Ready control-plane 1d v1.36.0 127.0.0.10 <none> Talos"
+	echo "cp-1 Ready control-plane 1d v1.36.0 127.0.0.11 <none> Talos"
+	echo "cp-2 Ready control-plane 1d v1.36.0 127.0.0.12 <none> Talos"
+	echo "cp-3 Ready control-plane 1d v1.36.0 127.0.0.13 <none> Talos"
+	echo "cp-4 Ready control-plane 1d v1.36.0 127.0.0.14 <none> Talos"
 	echo "worker-0 Ready <none> 1d v1.36.0 127.0.0.20 <none> Talos"
 	echo "worker-1 Ready <none> 1d v1.36.0 127.0.0.21 <none> Talos"
 	;;
