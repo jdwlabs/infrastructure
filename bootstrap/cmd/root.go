@@ -311,6 +311,9 @@ func infraDestroyCmd(a *app.App) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "destroy",
 		Short: "Destroy cluster infrastructure",
+		Long: `Destroy everything Terraform manages. The Talos VMs in the state and in the
+plan must match the bootstrap record, with or without --force and
+--auto-approve.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx, cancel := signalContext()
 			defer cancel()
@@ -323,7 +326,7 @@ func infraDestroyCmd(a *app.App) *cobra.Command {
 		},
 	}
 
-	cmd.Flags().BoolVar(&force, "force", false, "Force mode (bypass safety checks, no refresh)")
+	cmd.Flags().BoolVar(&force, "force", false, "Skip the confirmation and graceful VM stop, and do not refresh")
 	cmd.Flags().BoolVar(&graceful, "graceful", true, "Gracefully stop VMs before destroying")
 
 	return cmd
