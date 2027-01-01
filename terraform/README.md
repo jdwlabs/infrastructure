@@ -349,6 +349,10 @@ that answers nothing is removed from the cluster but not reset.
 to a second node. They therefore need the Proxmox SSH access that `reconcile`
 already uses, host keys included.
 
+`prune-nodes`, and the clean-up at the end of `reconcile` and `up`, delete a node
+only if it is NotReady and not cordoned, listed at no recorded address, and none
+of the recorded or wanted VMs by its system UUID. Otherwise it is kept and named.
+
 If the VM is gone from Proxmox but its Kubernetes node is still listed, delete
 that node object (`kubectl delete node <node>`) and run again.
 

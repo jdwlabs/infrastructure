@@ -416,9 +416,11 @@ func pruneNodesCmd(a *app.App) *cobra.Command {
 	return &cobra.Command{
 		Use:   "prune-nodes",
 		Short: "Delete NotReady K8s node objects not in the desired state",
-		Long: `Remove stale Kubernetes node objects that are in NotReady status and do not
-belong to and node defined in the current terraform.tfvars. This cleans up
-ghost nodes left behind by previous scaling tests or interrupted operations.
+		Long: `Remove the Kubernetes node objects left over from machines that no longer exist,
+such as those of interrupted operations. A node is deleted only if it is
+NotReady and not cordoned, is listed at no recorded address, and reports a
+system UUID that no VM of the record or the tfvars has in Proxmox. Otherwise it
+is kept, and the command says why. reconcile and up do the same when they end.
 
 Use --dry-run to preview which nodes would be deleted.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
