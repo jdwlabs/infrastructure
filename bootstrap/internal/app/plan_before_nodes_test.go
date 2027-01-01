@@ -90,6 +90,9 @@ case "$*" in
 *bootID*)
 	for n in cp-0 cp-1 cp-2 cp-3 cp-4 worker-0 worker-1; do echo "$n $(cat "$here/boot-$n" 2>/dev/null || echo first)"; done
 	;;
+*volumes.longhorn.io*)
+	if [ -f "$here/volumes" ]; then cat "$here/volumes"; fi
+	;;
 *systemUUID*)
 	for n in cp-0 cp-1 cp-2 cp-3 cp-4 worker-0 worker-1; do echo "$n uuid-$n"; done
 	;;
