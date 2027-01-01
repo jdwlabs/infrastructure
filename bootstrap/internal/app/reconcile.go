@@ -729,6 +729,12 @@ func (app *App) executePlan(
 			zap.Int("removing", len(plan.RemoveControlPlanes)))
 	}
 
+	if !cfg.DryRun {
+		if err := app.identifyDeparting(ctx, k8sClient, app.removalAPI(talosClient), deployed, plan); err != nil {
+			return err
+		}
+	}
+
 	// Taken before the record shrinks: a node whose deletion failed is still listed.
 	recorded := recordedAddresses(deployed)
 

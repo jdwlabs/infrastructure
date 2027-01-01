@@ -29,6 +29,8 @@ type App struct {
 	// removalTalos stands in for the Talos API when nodes are removed. Nil
 	// means the cluster's own client.
 	removalTalos removalTalos
+	// proxmox stands in for the Proxmox hosts. Nil means those of the tfvars.
+	proxmox proxmoxVMs
 
 	// Vault manages the encrypted SOPS secret store. vaultActive is true when
 	// sops is available and the vault is in use (false = legacy plaintext mode).
