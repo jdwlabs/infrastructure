@@ -278,6 +278,11 @@ func infraDeployCmd(a *app.App) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "deploy",
 		Short: "Deploy or update cluster infrastructure",
+		Long: `Plan the infrastructure with Terraform and apply it. No node is drained or
+removed from the cluster; use 'talops up' to take nodes out.
+
+A plan that destroys or replaces a control plane VM of a bootstrapped cluster
+is refused unless etcd keeps its quorum without that member.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx, cancel := signalContext()
 			defer cancel()
@@ -291,6 +296,8 @@ func infraDeployCmd(a *app.App) *cobra.Command {
 	}
 
 	cmd.Flags().BoolVar(&skipPlan, "skip-plan", false, "Skip detailed plan summary")
+	cmd.Flags().BoolVar(&a.Cfg.DestroyUnrecordedVMs, "destroy-unrecorded-vms", false,
+		"Apply a plan that deletes control plane VMs the bootstrap record does not list (not implied by --auto-approve)")
 
 	return cmd
 }

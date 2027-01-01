@@ -131,3 +131,42 @@ func TestRunUp_ReplacingTheDeadControlPlaneIsAllowed(t *testing.T) {
 	assert.Equal(t, -1, firstCall(calls, "talos reset"))
 	assert.Contains(t, c.console.String(), "Their etcd members are not removed")
 }
+
+func TestRunInfraDeploy_ChecksDestroyedControlPlanes(t *testing.T) {
+	for name, tt := range map[string]struct {
+		destroyed, silent []string
+		wantErr           string
+	}{
+		"another is dead": {destroyed: []string{cp2Address}, silent: []string{"127.0.0.11"}, wantErr: "would violate etcd quorum"},
+		"two at once":     {destroyed: []string{cp1Address, cp2Address}, wantErr: "would violate etcd quorum"},
+		"one of three":    {destroyed: []string{cp2Address}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newLiveCluster(t)
+			c.planReplace(t, tt.destroyed...)
+			c.controlPlanes(t, 3)
+			c.talos.silent = tt.silent
+
+			err := c.app.RunInfraDeploy(context.Background(), c.app.Cfg.TerraformDir, false)
+
+			applied := firstCall(c.calls(t), "terraform apply") != -1
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				assert.True(t, applied)
+				return
+			}
+			require.ErrorContains(t, err, tt.wantErr)
+			assert.False(t, applied)
+		})
+	}
+}
+
+func TestRunInfraDeploy_UnrecordedControlPlaneIsRefused(t *testing.T) {
+	c := newLiveCluster(t)
+	c.planUp(t, cp2Address)
+
+	err := c.app.RunInfraDeploy(context.Background(), c.app.Cfg.TerraformDir, false)
+
+	require.ErrorContains(t, err, "--destroy-unrecorded-vms")
+	assert.Equal(t, -1, firstCall(c.calls(t), "terraform apply"))
+}
