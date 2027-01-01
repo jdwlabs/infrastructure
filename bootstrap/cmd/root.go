@@ -393,8 +393,8 @@ func upCmd(a *app.App) *cobra.Command {
 the cluster.
 
 Nodes that left the tfvars, and whose VMs the plan deletes, are listed before
-the question and are drained and reset after it. One whose VM the plan keeps is
-left in the cluster; 'talops reconcile' removes it. A failed etcd quorum, Talos or
+the question and are drained and reset after it. One whose VM the plan does not
+delete is left in the cluster, and the run prints how to remove it. A failed etcd quorum, Talos or
 kubeconfig check, a plan that cannot be read, or one deleting VMs the bootstrap
 record does not list, stops the run before that.`,
 		RunE: func(cmd *cobra.Command, args []string) error {

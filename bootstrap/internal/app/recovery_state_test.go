@@ -5,6 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/jdwlabs/infrastructure/bootstrap/internal/types"
@@ -168,4 +171,19 @@ func TestRunDown_PowersOffOnlyTheCheckedVMs(t *testing.T) {
 		}
 	}
 	assert.Equal(t, 1, reads, "the state was read again for the power-off")
+}
+
+// As after `infra deploy` destroyed the VM: the node is still listed, NotReady.
+func TestRunUp_KeptNodeSaysHowToRemoveIt(t *testing.T) {
+	c := newLiveCluster(t)
+	c.kubernetesHolds(t, "worker-1", "NotReady", "uuid-worker-1")
+	script, err := os.ReadFile(filepath.Join(c.bin, "kubectl"))
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(c.bin, "kubectl"),
+		[]byte(strings.ReplaceAll(string(script), "127.0.0.99", "127.0.0.21")), 0755))
+	c.planUp(t)
+
+	_ = c.app.RunUp(context.Background(), false)
+
+	assert.Contains(t, c.console.String(), "kubectl --context test delete node worker-1\n  talops reconcile")
 }
