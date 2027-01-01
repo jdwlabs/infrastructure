@@ -75,17 +75,19 @@ type controlPlaneRemoval struct {
 }
 
 // checkControlPlaneRemoval decides whether the departing control planes can all
-// leave. It only reads. The member list is read once, so each removal it
+// leave, and whether the replaced ones can then be destroyed. A replaced one is
+// never taken out of etcd, so its member keeps counting towards the majority
+// needed. It only reads. The member list is read once, so each removal it
 // approves is subtracted here: the live list does not shrink until the work
 // runs.
 func checkControlPlaneRemoval(
 	ctx context.Context,
 	nodes removalTalos,
 	recorded []types.NodeState,
-	departing []types.VMID,
+	departing, replaced []types.VMID,
 ) (controlPlaneRemoval, error) {
 	var removal controlPlaneRemoval
-	if len(departing) == 0 {
+	if len(departing) == 0 && len(replaced) == 0 {
 		return removal, nil
 	}
 	refuse := func(format string, args ...any) (controlPlaneRemoval, error) {
@@ -94,14 +96,16 @@ func checkControlPlaneRemoval(
 
 	var staying, leaving []types.NodeState
 	for _, cp := range recorded {
-		if slices.Contains(departing, cp.VMID) {
+		switch {
+		case slices.Contains(departing, cp.VMID):
 			leaving = append(leaving, cp)
-		} else {
+		case !slices.Contains(replaced, cp.VMID):
 			staying = append(staying, cp)
 		}
 	}
 	if len(staying) == 0 {
-		return refuse("no recorded control plane would remain")
+		return refuse("no recorded control plane would remain. Keep at least one that the plan neither removes " +
+			"nor replaces, or run `talops down` to destroy the whole cluster")
 	}
 
 	// A listed member may be dead, so each control plane is asked about itself.
@@ -145,8 +149,8 @@ func checkControlPlaneRemoval(
 			"Bring one back and run again", errors.Join(failures...))
 	}
 
-	for _, cp := range leaving {
-		if slices.ContainsFunc(staying, func(other types.NodeState) bool { return other.IP.Equal(cp.IP) }) {
+	for _, cp := range recorded {
+		if (slices.Contains(departing, cp.VMID) || slices.Contains(replaced, cp.VMID)) && slices.ContainsFunc(staying, func(other types.NodeState) bool { return other.IP.Equal(cp.IP) }) {
 			return refuse("VMID %d is recorded with the address of a control plane that stays; correct the record and run again", cp.VMID)
 		}
 	}
@@ -218,6 +222,22 @@ func checkControlPlaneRemoval(
 		}
 		healthy = after
 		count--
+	}
+
+	// Terraform destroys these together, and their members stay behind.
+	if len(replaced) == 0 {
+		return removal, nil
+	}
+	for _, vmid := range replaced {
+		if answering[vmid] {
+			healthy--
+		}
+	}
+	if needed := count/2 + 1; healthy < needed {
+		return refuse("replacing VMID(s) %v would violate etcd quorum: %d of %d members would still answer, "+
+			"%d are needed. Not answering now: %s. Bring those back, or replace one control plane at a time "+
+			"and let it rejoin first", replaced, healthy, count, needed,
+			cmp.Or(strings.Join(notAnswering, ", "), "none"))
 	}
 	return removal, nil
 }

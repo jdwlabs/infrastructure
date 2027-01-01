@@ -3,6 +3,9 @@ package app
 import (
 	"context"
 	"net"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -44,7 +47,7 @@ func TestRemoval_DeadDepartingMemberCanBeRemoved(t *testing.T) {
 	c.talos.silent = []string{"127.0.0.12"}
 
 	removal, err := checkControlPlaneRemoval(context.Background(), c.talos,
-		c.deployed(t).ControlPlanes, []types.VMID{202})
+		c.deployed(t).ControlPlanes, []types.VMID{202}, nil)
 
 	require.NoError(t, err)
 	assert.Equal(t, "127.0.0.10", removal.endpoint.String())
@@ -61,7 +64,7 @@ func TestRemoval_ComparesMembersWithEveryRecordedControlPlane(t *testing.T) {
 	c.talos.members = etcdMembers("127.0.0.10", "127.0.0.11", "127.0.0.12", "127.0.0.13")
 
 	removal, err := checkControlPlaneRemoval(context.Background(), c.talos,
-		deployed.ControlPlanes, []types.VMID{203, 204})
+		deployed.ControlPlanes, []types.VMID{203, 204}, nil)
 
 	require.NoError(t, err)
 	assert.Equal(t, map[types.VMID]bool{204: true}, removal.gone)
@@ -79,4 +82,52 @@ func TestRemoval_ThreeToOneWithAnUnrecordedMemberIsRefused(t *testing.T) {
 	require.ErrorContains(t, err, "match no recorded control plane")
 	c.requireNothingRemoved(t)
 	assert.Equal(t, before, c.state(t))
+}
+
+// planReplace makes the next deploy plan delete and recreate addresses.
+func (c *liveCluster) planReplace(t *testing.T, addresses ...string) {
+	t.Helper()
+	c.planUp(t, addresses...)
+	plan, err := os.ReadFile(filepath.Join(c.bin, "plan.json"))
+	require.NoError(t, err)
+	c.set(t, "plan.json", strings.ReplaceAll(string(plan), `["delete"]`, `["delete","create"]`))
+}
+
+func TestRunUp_ReplacingAControlPlaneIsChecked(t *testing.T) {
+	for name, tt := range map[string]struct {
+		replaced []string
+		silent   []string
+	}{
+		"another is dead": {replaced: []string{cp2Address}, silent: []string{"127.0.0.11"}},
+		"two at once":     {replaced: []string{cp1Address, cp2Address}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newLiveCluster(t)
+			c.planReplace(t, tt.replaced...)
+			c.controlPlanes(t, 3)
+			c.talos.silent = tt.silent
+			before := c.state(t)
+
+			err := c.app.RunUp(context.Background(), false)
+
+			require.ErrorContains(t, err, "would violate etcd quorum")
+			c.requireNothingRemoved(t)
+			assert.Equal(t, before, c.state(t))
+		})
+	}
+}
+
+func TestRunUp_ReplacingTheDeadControlPlaneIsAllowed(t *testing.T) {
+	c := newLiveCluster(t)
+	c.planReplace(t, cp2Address)
+	c.controlPlanes(t, 3)
+	c.talos.silent = []string{"127.0.0.12"}
+
+	// The reconcile that follows the apply needs a fuller configuration.
+	require.ErrorContains(t, c.app.RunUp(context.Background(), false), "configuration incomplete")
+
+	calls := c.calls(t)
+	assert.NotEqual(t, -1, firstCall(calls, "terraform apply"))
+	assert.Equal(t, -1, firstCall(calls, "talos reset"))
+	assert.Contains(t, c.console.String(), "Their etcd members are not removed")
 }
