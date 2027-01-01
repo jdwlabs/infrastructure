@@ -128,6 +128,9 @@ func TestClientInitialize_NotExist(t *testing.T) {
 		"Error should indicate initialization failure: %v", err)
 }
 
+// anyMachine is the proof for tests that are about the retries.
+func anyMachine(context.Context, bool) error { return nil }
+
 // TestApplyConfigWithRetry_MaxAttempts tests retry parameter handling
 func TestApplyConfigWithRetry_MaxAttempts(t *testing.T) {
 	cfg := types.TestConfig()
@@ -139,11 +142,11 @@ func TestApplyConfigWithRetry_MaxAttempts(t *testing.T) {
 	ctx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
 	defer cancel()
 
-	_ = client.ApplyConfigWithRetry(ctx, ip, "/nonexistent/config.yaml", types.RoleControlPlane, 0)
+	_ = client.ApplyConfigWithRetry(ctx, ip, "/nonexistent/config.yaml", types.RoleControlPlane, 0, anyMachine)
 
 	ctx2, cancel2 := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel2()
-	_ = client.ApplyConfigWithRetry(ctx2, ip, "/nonexistent/config.yaml", types.RoleControlPlane, -1)
+	_ = client.ApplyConfigWithRetry(ctx2, ip, "/nonexistent/config.yaml", types.RoleControlPlane, -1, anyMachine)
 }
 
 // TestApplyConfigWithRetry_Scenarios tests various retry scenarios.
@@ -157,7 +160,7 @@ func TestApplyConfigWithRetry_Scenarios(t *testing.T) {
 		defer cancel()
 		ip := net.ParseIP("192.168.1.201")
 
-		err := c.ApplyConfigWithRetry(ctx, ip, "/nonexistent/config.yaml", types.RoleControlPlane, 1)
+		err := c.ApplyConfigWithRetry(ctx, ip, "/nonexistent/config.yaml", types.RoleControlPlane, 1, anyMachine)
 		require.Error(t, err)
 		// With maxAttempts=1 and a bad config path, it should fail on the first attempt
 		assert.Contains(t, err.Error(), "failed after 1 attempts")
@@ -171,7 +174,7 @@ func TestApplyConfigWithRetry_Scenarios(t *testing.T) {
 		ip := net.ParseIP("192.168.1.201")
 
 		// maxAttempts=3 but context timeout cancels during backoff sleep
-		err := c.ApplyConfigWithRetry(ctx, ip, "/nonexistent/config.yaml", types.RoleControlPlane, 3)
+		err := c.ApplyConfigWithRetry(ctx, ip, "/nonexistent/config.yaml", types.RoleControlPlane, 3, anyMachine)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "cancelled")
 	})
@@ -183,7 +186,7 @@ func TestApplyConfigWithRetry_Scenarios(t *testing.T) {
 		cancel() // Cancel immediately
 		ip := net.ParseIP("192.168.1.201")
 
-		err := c.ApplyConfigWithRetry(ctx, ip, "/nonexistent/config.yaml", types.RoleControlPlane, 5)
+		err := c.ApplyConfigWithRetry(ctx, ip, "/nonexistent/config.yaml", types.RoleControlPlane, 5, anyMachine)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "context cancelled")
 	})
@@ -195,7 +198,7 @@ func TestApplyConfigWithRetry_Scenarios(t *testing.T) {
 		defer cancel()
 		ip := net.ParseIP("192.168.1.201")
 
-		err := c.ApplyConfigWithRetry(ctx, ip, "/nonexistent/config.yaml", types.RoleControlPlane, 0)
+		err := c.ApplyConfigWithRetry(ctx, ip, "/nonexistent/config.yaml", types.RoleControlPlane, 0, anyMachine)
 		require.Error(t, err)
 		// 0 gets normalized to 5, but context timeout cancels before all attempts complete
 		assert.Contains(t, err.Error(), "cancelled")

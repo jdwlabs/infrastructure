@@ -351,7 +351,7 @@ checks pass.
    VMs.
 8. Put them back and run `talops up`, which creates and configures them.
 
-### Which machine a removal acts on
+### Which machine talops acts on
 
 The record names a node by its address, and DHCP can hand that address to another
 server. So before anything is done to a node, `talops` reads the VM's SMBIOS UUID
@@ -377,6 +377,16 @@ of the recorded or wanted VMs by its system UUID. Otherwise it is kept and named
 
 If the VM is gone from Proxmox but its Kubernetes node is still listed, delete
 that node object (`kubectl delete node <node>`) and run again.
+
+`reconcile` asks the same of Proxmox and of the machine before it sends a config
+to one: every node it is about to reconfigure before it changes any, and each
+again just before its config goes. A new machine in maintenance mode gives its
+system UUID over the same unauthenticated API that takes its first config, so it
+is asked before every attempt. No match, or no answer, sends it nothing and stops
+the run. The answer of a machine in maintenance mode is not authenticated: it
+tells a mixed-up address from the right one, not a server that lies about itself.
+A node that is off therefore stops a `reconcile` that has a new config for it:
+start its VM, or take it out of the tfvars.
 
 ### Failed drains
 

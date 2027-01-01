@@ -560,18 +560,36 @@ func (app *App) deployNode(
 		}
 	}
 
-	// The machine may take the config even when what follows fails, so its VMID
-	// stops counting as removed before it is sent.
-	if err := stateMgr.ForgetRemoved(ctx, deployed, vmid); err != nil {
-		return nil, fmt.Errorf("save state before configuring VMID %d: %w", vmid, err)
-	}
-
 	configPath := stateMgr.NodeConfigPath(vmid, role)
 	app.Logger.Info("applying config", zap.Int("vmid", int(vmid)), zap.String("role", string(role)))
 	if app.Session != nil && app.Session.AuditLog != nil {
 		app.Session.AuditLog.WriteEntry("APPLY-CONFIG", fmt.Sprintf("vmid=%d role=%s ip=%s", vmid, role, node.IP))
 	}
-	if err := talosClient.ApplyConfigWithRetry(ctx, node.IP, configPath, role, 5); err != nil {
+	nodes := app.removalAPI(talosClient)
+	proven := false
+	proof := func(ctx context.Context, insecure bool) error {
+		read := nodes.SystemUUID
+		if insecure {
+			read = nodes.MaintenanceSystemUUID
+		}
+		if err := app.proveMachine(ctx, vmid, node.IP, read); err != nil {
+			return err
+		}
+		if !proven {
+			// The machine may take the config even when what follows fails, so its
+			// VMID stops counting as removed before it is sent.
+			if err := stateMgr.ForgetRemoved(ctx, deployed, vmid); err != nil {
+				return fmt.Errorf("save state before configuring VMID %d: %w", vmid, err)
+			}
+			proven = true
+		}
+		return nil
+	}
+	if err := nodes.ApplyConfigWithRetry(ctx, node.IP, configPath, role, 5, proof); err != nil {
+		if !proven || errors.Is(err, errIdentity) {
+			err = fmt.Errorf("%w\nNo config was sent to VMID %d. %s, then run `talops reconcile` again",
+				unproven(err, vmid, node.IP), vmid, identityCheck(vmid, node.IP))
+		}
 		app.Logger.Error("failed to apply config", zap.Int("vmid", int(vmid)), zap.String("role", string(role)), zap.Error(err))
 		return nil, fmt.Errorf("apply config to %s %d: %w", role, vmid, err)
 	}
@@ -756,6 +774,17 @@ func (app *App) executePlan(
 		if err := app.identifyDeparting(ctx, k8sClient, app.removalAPI(talosClient), deployed, plan); err != nil {
 			return err
 		}
+		// Every node to be reconfigured is vetted before the run changes any.
+		for _, vmid := range plan.UpdateConfigs {
+			ip := recordedIP(deployed, vmid)
+			if _, wanted := desired[vmid]; !wanted || ip == nil {
+				continue
+			}
+			if err := app.proveMachine(ctx, vmid, ip, app.removalAPI(talosClient).SystemUUID); err != nil {
+				return fmt.Errorf("%w\nNo node was removed or reconfigured. %s, then run `talops reconcile` again",
+					unproven(err, vmid, ip), identityCheck(vmid, ip))
+			}
+		}
 	}
 
 	// Taken before the record shrinks: a node whose deletion failed is still listed.
@@ -871,6 +900,7 @@ func (app *App) executePlan(
 			}
 
 			if _, err := app.deployNode(ctx, spec, live, deployed, stateMgr, scanner, talosClient); err != nil {
+				app.saveAfterRefusal(ctx, stateMgr, deployed, err)
 				app.Logger.Error("failed to add control plane", zap.Int("vmid", int(vmid)), zap.Error(err))
 				return fmt.Errorf("add CP %d: %w", vmid, err)
 			}
@@ -976,6 +1006,7 @@ func (app *App) executePlan(
 		}
 
 		if err := g.Wait(); err != nil {
+			app.saveAfterRefusal(ctx, stateMgr, deployed, err)
 			app.Logger.Error("worker deployment failed", zap.Error(err))
 			return err
 		}
@@ -1048,6 +1079,8 @@ func (app *App) executePlan(
 	// Phase 7: Update configs
 	if len(plan.UpdateConfigs) > 0 {
 		app.Logger.Info("updating configurations", zap.Int("count", len(plan.UpdateConfigs)))
+		nodes := app.removalAPI(talosClient)
+		var configured []types.VMID
 
 		for _, vmid := range plan.UpdateConfigs {
 			spec, exists := desired[vmid]
@@ -1060,21 +1093,7 @@ func (app *App) executePlan(
 				continue
 			}
 
-			var nodeIP net.IP
-			for _, cp := range deployed.ControlPlanes {
-				if cp.VMID == vmid {
-					nodeIP = cp.IP
-					break
-				}
-			}
-			if nodeIP == nil {
-				for _, w := range deployed.Workers {
-					if w.VMID == vmid {
-						nodeIP = w.IP
-						break
-					}
-				}
-			}
+			nodeIP := recordedIP(deployed, vmid)
 
 			if nodeIP == nil {
 				app.Logger.Warn("cannot update config - node IP not found", zap.Int("vmid", int(vmid)))
@@ -1089,7 +1108,16 @@ func (app *App) executePlan(
 			configPath := stateMgr.NodeConfigPath(vmid, spec.Role)
 			app.Logger.Info("applying updated config", zap.Int("vmid", int(vmid)))
 
-			if err := talosClient.ApplyConfig(ctx, nodeIP, configPath, false); err != nil {
+			// Again, as the run has taken its time since the vetting.
+			if err := app.proveMachine(ctx, vmid, nodeIP, nodes.SystemUUID); err != nil {
+				if saveErr := stateMgr.Save(ctx, deployed); saveErr != nil {
+					app.Logger.Warn("failed to save state", zap.Error(saveErr))
+				}
+				return fmt.Errorf("%w\nReconfigured by this run: VMIDs %v. VMID %d and any after it got no new config. "+
+					"%s, then run `talops reconcile` again",
+					unproven(err, vmid, nodeIP), configured, vmid, identityCheck(vmid, nodeIP))
+			}
+			if err := nodes.ApplyConfig(ctx, nodeIP, configPath, false); err != nil {
 				app.Logger.Warn("failed to apply updated config", zap.Int("vmid", int(vmid)), zap.Error(err))
 				continue
 			}
@@ -1103,6 +1131,7 @@ func (app *App) executePlan(
 				app.Logger.Warn("failed to compute template hash", zap.Int("vmid", int(vmid)), zap.Error(hashErr))
 			}
 			stateMgr.UpdateNodeState(deployed, vmid, nodeIP.String(), configHash, templateHash, spec.Role)
+			configured = append(configured, vmid)
 		}
 	}
 
@@ -1150,6 +1179,26 @@ func (app *App) executePlan(
 	}
 
 	return nil
+}
+
+// recordedIP is the address the record has for a node in use, nil if none.
+func recordedIP(deployed *types.ClusterState, vmid types.VMID) net.IP {
+	for _, node := range slices.Concat(deployed.ControlPlanes, deployed.Workers) {
+		if node.VMID == vmid && node.IP != nil {
+			return node.IP
+		}
+	}
+	return nil
+}
+
+// saveAfterRefusal records the nodes already configured when one is refused.
+func (app *App) saveAfterRefusal(ctx context.Context, stateMgr *state.Manager, deployed *types.ClusterState, err error) {
+	if !errors.Is(err, errIdentity) {
+		return
+	}
+	if saveErr := stateMgr.Save(ctx, deployed); saveErr != nil {
+		app.Logger.Warn("failed to save state", zap.Error(saveErr))
+	}
 }
 
 // answeringControlPlane returns the first recorded control plane that answers,

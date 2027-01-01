@@ -11,6 +11,7 @@ import (
 
 	"github.com/jdwlabs/infrastructure/bootstrap/internal/discovery"
 	"github.com/jdwlabs/infrastructure/bootstrap/internal/kubectl"
+	"github.com/jdwlabs/infrastructure/bootstrap/internal/talos"
 	"github.com/jdwlabs/infrastructure/bootstrap/internal/types"
 )
 
@@ -41,8 +42,8 @@ func (app *App) proxmoxAPI() proxmoxVMs {
 }
 
 // errIdentity marks a node that could not be proved to be the VM it stands for.
-// No flag lets a removal past it.
-var errIdentity = errors.New("cannot prove which machine this is")
+// No flag lets a run past it.
+var errIdentity = talos.ErrIdentity
 
 // machineProbeTimeout bounds each question to the machine at an address.
 var machineProbeTimeout = 20 * time.Second
@@ -172,6 +173,51 @@ func (app *App) identifyDeparting(
 		}
 	}
 	return nil
+}
+
+// proveMachine refuses the machine at ip unless it reports, through read, the
+// SMBIOS UUID Proxmox holds for vmid. A refusal wraps errIdentity; a failure of
+// read does not, as a caller may try that again.
+func (app *App) proveMachine(
+	ctx context.Context,
+	vmid types.VMID,
+	ip net.IP,
+	read func(context.Context, net.IP) (string, error),
+) error {
+	refuse := func(format string, args ...any) error {
+		return fmt.Errorf("%w: VMID %d, at %s: "+format, append([]any{errIdentity, vmid, ip}, args...)...)
+	}
+	uuid, exists, err := app.proxmoxAPI().VMUUID(ctx, int(vmid))
+	switch {
+	case err != nil:
+		return refuse("the VM's identity could not be read from Proxmox: %w", err)
+	case !exists:
+		return refuse("Proxmox has no such VM")
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, machineProbeTimeout)
+	defer cancel()
+	machine, err := read(probeCtx, ip)
+	switch {
+	case err != nil:
+		return fmt.Errorf("the machine at %s did not say which it is: %w", ip, err)
+	case !strings.EqualFold(machine, uuid):
+		return refuse("the machine answering there is another one: system UUID %q, the VM has %q", machine, uuid)
+	}
+	return nil
+}
+
+// unproven makes sure err carries errIdentity and the VM it is about.
+func unproven(err error, vmid types.VMID, ip net.IP) error {
+	if errors.Is(err, errIdentity) {
+		return err
+	}
+	return fmt.Errorf("%w: VMID %d, at %s: %w", errIdentity, vmid, ip, err)
+}
+
+// identityCheck says how to find out what is wrong with an address.
+func identityCheck(vmid types.VMID, ip net.IP) string {
+	return fmt.Sprintf("Compare `qm config %d` (smbios1, on the Proxmox host that has it) with "+
+		"`talosctl -n %s get systeminformation` (add --insecure for a machine in maintenance mode)", vmid, ip)
 }
 
 // removalProgress is how far a removal got with its current node.

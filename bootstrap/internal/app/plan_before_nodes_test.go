@@ -233,6 +233,32 @@ func (f *fakeTalos) NodeVersion(ctx context.Context, ip net.IP) (string, error) 
 	return "v1.14.4", nil
 }
 
+func (f *fakeTalos) MaintenanceSystemUUID(ctx context.Context, ip net.IP) (string, error) {
+	f.record("talos maintenance-uuid " + ip.String())
+	return f.SystemUUID(ctx, ip)
+}
+
+func (f *fakeTalos) ApplyConfig(_ context.Context, ip net.IP, _ string, _ bool) error {
+	f.record("talos apply " + ip.String())
+	return nil
+}
+
+// errApplied stops a run once the stand-in has taken a config.
+var errApplied = errors.New("config taken by the stand-in")
+
+// ApplyConfigWithRetry asks the proof as a machine in maintenance mode would be
+// asked, and takes the config only if it passes.
+func (f *fakeTalos) ApplyConfigWithRetry(ctx context.Context, ip net.IP, _ string, _ types.Role, _ int, proof talos.Proof) error {
+	if err := proof(ctx, true); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	f.record("talos apply " + ip.String())
+	return errApplied
+}
+
 // fakeProxmox holds the VMs of the test cluster, but for those in gone.
 type fakeProxmox struct {
 	gone []int

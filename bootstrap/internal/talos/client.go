@@ -139,7 +139,8 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 
 // ApplyConfigWithRetry applies configuration with intelligent retry logic.
 // The role parameter is used to determine readiness checks (e.g., etcd for control planes).
-func (c *Client) ApplyConfigWithRetry(ctx context.Context, ip net.IP, configPath string, role types.Role, maxAttempts int) error {
+// proof runs before every attempt: the address can change hands between them.
+func (c *Client) ApplyConfigWithRetry(ctx context.Context, ip net.IP, configPath string, role types.Role, maxAttempts int, proof Proof) error {
 	if maxAttempts <= 0 {
 		maxAttempts = 5
 	}
@@ -155,10 +156,17 @@ func (c *Client) ApplyConfigWithRetry(ctx context.Context, ip net.IP, configPath
 			return fmt.Errorf("context cancelled: %w", err)
 		}
 
-		err := c.ApplyConfig(ctx, ip, configPath, insecure)
+		err := proof(ctx, insecure)
+		unproven := err != nil
+		if !unproven {
+			err = c.ApplyConfig(ctx, ip, configPath, insecure)
+		}
 
 		if err == nil {
 			return nil
+		}
+		if errors.Is(err, ErrIdentity) {
+			return err
 		}
 
 		lastErr = err
@@ -181,6 +189,10 @@ func (c *Client) ApplyConfigWithRetry(ctx context.Context, ip net.IP, configPath
 						zap.String("ip", ip.String()), zap.Int("attempt", attempt))
 				}
 				continue
+			}
+			// A machine that cannot be asked who it is must not count as configured.
+			if unproven {
+				return fmt.Errorf("%s accepts neither maintenance mode nor this cluster's certificates: %w", ip, err)
 			}
 			// Secure mode also failed - node has certs from a different CA (previous run).
 			// Check if the node is actually configured and healthy before giving up.
