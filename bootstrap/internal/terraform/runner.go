@@ -150,7 +150,8 @@ func (r *Runner) ApplyWithRetry(ctx context.Context, planFile string, maxRetries
 				zap.Error(err))
 			select {
 			case <-ctx.Done():
-				return ctx.Err()
+				return fmt.Errorf("cancelled before terraform apply was tried again, and attempt %d failed (%v): %w",
+					attempt, err, ctx.Err())
 			case <-time.After(delay):
 			}
 			continue

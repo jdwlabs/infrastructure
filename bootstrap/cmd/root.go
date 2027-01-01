@@ -26,10 +26,14 @@ func Execute() error {
 	}()
 
 	rootCmd := newRootCmd(a)
+	// Printed here instead, after the run's files are written: the print blocks
+	// for as long as a paused pager does.
+	rootCmd.SilenceErrors = true
 	runErr = rootCmd.Execute()
 	a.Close(runErr)
 	a.Session = nil // prevent double-close in defer
 	if runErr != nil {
+		rootCmd.PrintErrln(rootCmd.ErrPrefix(), runErr.Error())
 		return runErr
 	}
 	return nil

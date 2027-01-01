@@ -222,3 +222,16 @@ func TestCancelReportsHowTerraformReallyEnded(t *testing.T) {
 		})
 	}
 }
+
+func TestApplyWithRetrySaysItWasCancelledBetweenAttempts(t *testing.T) {
+	runner, dir := fakeProcess(t, `touch ready
+exit 1
+`)
+
+	err := cancelOnceReady(t, dir, func(ctx context.Context) error {
+		return runner.ApplyWithRetry(ctx, "plan", 3, time.Minute)
+	})
+
+	require.ErrorIs(t, err, context.Canceled)
+	assert.ErrorContains(t, err, "cancelled before terraform apply was tried again, and attempt 1 failed")
+}

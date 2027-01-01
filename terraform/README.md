@@ -240,8 +240,8 @@ only `talops`. Terraform carries on applying or destroying until the pipe its
 output goes through is full, then stalls, so resume `talops` soon with `fg`. If the terminal
 closes, or Ctrl-C also stops a `tee` that `talops` is piped into, or the output
 goes to a pager that has stopped reading, the output is lost there but still
-written to `console.log` in the run's log directory, which is where to read how
-it ended (`SUMMARY.txt` next to it has the same as the run's error):
+written to `console.log` in the run's log directory, whose last `Run ended:` line
+says how it ended at every log level (`SUMMARY.txt` next to it has the same):
 
 - Terraform exited by itself after the interrupt. Its own output says what it
   finished, and `talops infra plan` shows what is left. If it could not upload

@@ -380,6 +380,14 @@ func (s *RunSession) Close(exitErr error) {
 		status = "failed"
 	}
 
+	// Written past the logger, so that no log level leaves it out. The error is
+	// otherwise only printed to a terminal that may be gone.
+	ending := status
+	if exitErr != nil {
+		ending += ": " + exitErr.Error()
+	}
+	_, _ = fmt.Fprintf(s.ConsoleFile, "\nRun ended: %s\n", ending)
+
 	// Write SUMMARY.txt
 	summary := SummaryData{
 		StartTime:       s.StartTime,
