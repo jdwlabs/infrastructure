@@ -210,10 +210,20 @@ func (app *App) printRemovalRecovery(again string) {
 		}
 	}
 
-	line("\nFinish the removal first:")
-	line("  %s", again)
-	// A node the record still lists is not added again by any command.
-	line("A node can only be added again once its removal is finished and the record no longer lists it.")
+	// `up` has yet to delete the VMs; `reconcile` is done with a node once the
+	// record has dropped it.
+	unfinished := again == "talops up" || slices.ContainsFunc(app.touched, func(n touchedNode) bool {
+		return n.taken() && !n.saved
+	})
+	if unfinished {
+		line("\nFinish the removal first:")
+		line("  %s", again)
+		// A node the record still lists is not added again by any command.
+		line("A node can only be added again once its removal is finished and the record no longer lists it.")
+	} else {
+		line("\nThese removals are finished. To do what the run had left, run:")
+		line("  %s", again)
+	}
 	if len(reset) > 0 {
 		line("\nTo have a reset node back then: put it in the tfvars, start its VM if it is off, and reconcile." +
 			"\nA VM Terraform has destroyed by then needs `talops up`.")

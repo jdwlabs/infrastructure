@@ -187,3 +187,88 @@ func TestRunUp_KeptNodeSaysHowToRemoveIt(t *testing.T) {
 
 	assert.Contains(t, c.console.String(), "kubectl --context test delete node worker-1\n  talops reconcile")
 }
+
+func TestReconcile_FailureAfterASavedRemovalHasNothingToFinishFirst(t *testing.T) {
+	c := newLiveCluster(t)
+
+	require.Error(t, c.removeByReconcile(t, &types.ReconcilePlan{RemoveWorkers: []types.VMID{301}}))
+
+	out := c.console.String()
+	assert.Contains(t, out, "These removals are finished.")
+	assert.NotContains(t, out, "Finish the removal first")
+}
+
+func TestReconcile_UnsavedRemovalMustBeFinishedFirst(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	c := newLiveCluster(t)
+	dir := filepath.Dir(c.stateFile)
+	require.NoError(t, os.Chmod(dir, 0500))
+	t.Cleanup(func() { _ = os.Chmod(dir, 0700) })
+
+	err := c.removeByReconcile(t, &types.ReconcilePlan{RemoveWorkers: []types.VMID{301}})
+
+	require.ErrorContains(t, err, "save state after removing VMID 301")
+	require.ErrorContains(t, err, "VMID 301: reset, still in the record")
+	out := c.console.String()
+	assert.Contains(t, out, "deleted from Kubernetes, still in the record")
+	assert.Contains(t, out, "Finish the removal first:\n  talops reconcile")
+}
+
+// requireOnlyCordoned fails unless the steps speak of a node that is drained and
+// nothing more.
+func (c *liveCluster) requireOnlyCordoned(t *testing.T, node string) {
+	t.Helper()
+	out := c.console.String()
+	assert.Contains(t, out, "Not removed, but possibly left cordoned:")
+	assert.Contains(t, out, "uncordon "+node)
+	assert.NotContains(t, out, "Taken out of the cluster")
+	assert.NotContains(t, out, "qm ")
+}
+
+func TestRunUp_StopsWithTheNodeOnlyDrained(t *testing.T) {
+	for name, arrange := range map[string]func(*testing.T, *liveCluster) context.Context{
+		"cancelled during the drain": func(t *testing.T, c *liveCluster) context.Context {
+			c.withoutWorkers(t)
+			c.planUp(t, worker0Address, worker1Address)
+			return c.cancelDuring(t, "drain worker-0")
+		},
+		"quorum lost during the drain": func(t *testing.T, c *liveCluster) context.Context {
+			c.controlPlanes(t, 2)
+			c.planUp(t, cp2Address)
+			c.app.removalTalos = lostDuringDrain{c.talos}
+			return context.Background()
+		},
+		"etcd removal fails": func(t *testing.T, c *liveCluster) context.Context {
+			c.controlPlanes(t, 2)
+			c.planUp(t, cp2Address)
+			c.talos.removeMemberErr = errors.New("etcd is unreachable")
+			return context.Background()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newLiveCluster(t)
+			ctx := arrange(t, c)
+
+			require.Error(t, c.app.RunUp(ctx, false))
+
+			node := "cp-2"
+			if name == "cancelled during the drain" {
+				node = "worker-0"
+			}
+			c.requireOnlyCordoned(t, node)
+		})
+	}
+}
+
+func TestRunDown_CancelledDuringTheDrainSpeaksOnlyOfTheDrain(t *testing.T) {
+	c := newLiveCluster(t)
+
+	err := c.app.RunDown(c.cancelDuring(t, "drain worker-0"), false, false)
+
+	require.ErrorIs(t, err, context.Canceled)
+	out := c.console.String()
+	assert.Contains(t, out, "No VM was powered off or destroyed.")
+	assert.NotContains(t, out, "qm start")
+}
