@@ -509,9 +509,15 @@ then control planes, so that a change which breaks a node shows on one that
 holds no etcd member. The plan lists them and says which of them reboot, as each
 node itself answers a dry run. It also shows what each node says its config
 changes, with a value shown only if both its name and its form are known to be
-harmless, as the difference holds the cluster's keys. A node that reboots is cordoned and drained
-first. A node that does not is sent its config so that Talos refuses it rather
-than reboot.
+harmless, as the difference holds the cluster's keys. A node that reboots is
+cordoned and drained first. A node that does not is sent its config so that Talos
+refuses it rather than reboot. On Talos 1.13.4 a dry run, by `talops` or by hand, cancels a
+pending `talosctl apply-config --mode=try` rollback, which keeps the config on
+trial: do not run `reconcile`, `reconcile --plan` or `up` during a trial.
+
+While a recorded node is cordoned, `reconcile` sends no new config and `upgrade`
+does not start: find out why it is, and uncordon it once it is healthy. Other
+runs of `reconcile` warn about it.
 
 Before the first node, and again before each, the cluster must be able to spare
 it: every other recorded node is a Ready Kubernetes node, and for a control
@@ -523,17 +529,21 @@ The next node gets its config only once the last is back, within 10 minutes: it
 is its VM, Talos says it is running and ready, Kubernetes reports it Ready, after
 a reboot under a new boot ID, and a control plane answers as an etcd member with
 no alarm. Then it is uncordoned and Longhorn must be healthy. A change without a
-reboot is judged after 30 seconds, so a fault that shows later is not caught. At
+reboot is judged after 75 seconds, so a fault that shows later is not caught. At
 the first node that does not come back the run stops, names the nodes done and
 not yet given a config, and says whether one is left cordoned. A node is recorded
 as done only once it is back, so the next `reconcile` starts with it; uncordon it
-yourself if it was left cordoned, as that run will not.
+yourself first if it was left cordoned, as that run sends nothing until then.
 
 `talops reconcile --nodes <address>[,<address>]` gives new configs to those nodes
 only. It does not limit nodes being added or removed.
 
 A change of Kubernetes version belongs to `talops upgrade-k8s`: applied this way,
-kubelets on workers would move before the API server.
+kubelets on workers would move before the API server. `reconcile` therefore sends
+no new config, and adds no node, unless every recorded node's kubelet and every
+API server run `kubernetes_version`, and also when it cannot ask them. A cluster
+part way through `upgrade-k8s` runs two versions and is refused until that
+upgrade is finished and the tfvars say so.
 
 The first bootstrap of a cluster does not wait like this, as there is no health
 to protect yet. So a run whose record says the cluster was never started asks
@@ -742,13 +752,14 @@ Do one step at a time, and stop at anything not listed as expected.
 1. For every node, compare `qm config <vmid>` (the `smbios1` line) on its Proxmox
    host with `talosctl -n <address> get systeminformation -o yaml`.
 2. `kubectl get nodes`, `talosctl -n <every control plane> etcd status` and the
-   Longhorn volumes: all nodes Ready, every etcd member healthy, all volumes
-   healthy.
+   Longhorn volumes: all nodes Ready and none `SchedulingDisabled`, every etcd
+   member healthy, all volumes healthy.
 3. `talosctl -n <address> get machinestatus` for every node: `running` and ready.
    A node that is not ready stops every change to the others.
 4. Save an etcd snapshot and copy it to a second machine.
 5. `talops infra plan`: no changes. Stop at any update, delete or replace; even an
-   update can reboot several VMs at once, the load balancer included.
+   update can reboot a VM, the load balancer included. `up` and `infra deploy`
+   refuse more than one such VM (see "One VM at a time"), but stop at one too.
 6. `talops haproxy plan`: no drift.
 7. `talops reconcile --plan`: every node unchanged and reported as its VM. Stop at
    BOOTSTRAP, Add, Remove or Update. Use `--plan`, not `--dry-run`: with a wrong
@@ -762,8 +773,8 @@ Do one step at a time, and stop at anything not listed as expected.
 2. Leave `up` until that has gone well. Do not use `--auto-approve`,
    `--force-reconfigure`, `--destroy-unrecorded-vms` or `--allow-failed-drain`.
 3. Before any config change, compare `kubernetes_version` in the tfvars with
-   `kubectl get nodes`. Stop if they differ: `talops` does not show it, and the
-   change would also move Kubernetes to the version in the tfvars.
+   `kubectl get nodes`. Stop if they differ: the change would also move
+   Kubernetes to the version in the tfvars. `talops` refuses this too.
 4. Look at what the change contains. `talops reconcile --plan` writes the new
    config files; then, for the one worker you start with:
 
@@ -771,8 +782,10 @@ Do one step at a time, and stop at anything not listed as expected.
    talosctl -n <address> apply-config --dry-run --file clusters/<cluster>/nodes/node-worker-<vmid>.yaml
    ```
 
-   It prints the difference and changes nothing. Stop at any line you did not
-   intend.
+   For a control plane the file is `node-control-plane-<vmid>.yaml`. It prints
+   the whole difference, keys included, and changes nothing, except that on
+   Talos 1.13.4 it cancels a pending `--mode=try` rollback. Stop at any line you
+   did not intend.
 5. Send it to that worker only, with `reconcile --nodes`. Check it before the next.
 
 ### First upgrade
