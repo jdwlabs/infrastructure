@@ -1,0 +1,18 @@
+{
+  "report": [
+    {
+      "lv": [
+        {
+          "vg_name": "pve",
+          "lv_name": "root",
+          "lv_attr": "-wi-ao----",
+          "lv_size": "100000000000",
+          "pool_lv": "",
+          "data_percent": "",
+          "metadata_percent": "",
+          "segtype": "linear"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,48 @@
+{
+  "report": [
+    {
+      "lv": [
+        {
+          "vg_name": "pve",
+          "lv_name": "root",
+          "lv_attr": "-wi-ao----",
+          "lv_size": "100000000000",
+          "pool_lv": "",
+          "data_percent": "",
+          "metadata_percent": "",
+          "segtype": "linear"
+        },
+        {
+          "vg_name": "pve",
+          "lv_name": "data",
+          "lv_attr": "twi-aotz--",
+          "lv_size": "800000000000",
+          "pool_lv": "",
+          "data_percent": "51.00",
+          "metadata_percent": "12.50",
+          "segtype": "thin-pool"
+        },
+        {
+          "vg_name": "pve",
+          "lv_name": "vm-100-disk-0",
+          "lv_attr": "Vwi-aotz--",
+          "lv_size": "34359738368",
+          "pool_lv": "data",
+          "data_percent": "40.00",
+          "metadata_percent": "",
+          "segtype": "thin"
+        },
+        {
+          "vg_name": "pve",
+          "lv_name": "vm-101-disk-0",
+          "lv_attr": "Vwi-a-tz--",
+          "lv_size": "68719476736",
+          "pool_lv": "data",
+          "data_percent": "10.00",
+          "metadata_percent": "",
+          "segtype": "thin"
+        }
+      ]
+    }
+  ]
+}

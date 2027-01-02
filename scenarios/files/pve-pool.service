@@ -1,0 +1,39 @@
+[Unit]
+Description=Write thin-pool space for node-exporter
+Documentation=https://github.com/jdwlabs/infrastructure/blob/main/scenarios/pve-pool-metrics.md
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I -B /usr/local/sbin/pve-pool-textfile
+# /run is a tmpfs: a run costs the drive no writes. Preserved so the last good
+# values survive between runs and keep ageing when a run fails.
+RuntimeDirectory=pve-pool
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+UMask=0022
+TimeoutStartSec=2min
+LogLevelMax=notice
+SyslogLevel=warning
+
+# lvs takes its read lock in the folder below; the rest of /run stays read-only.
+ReadWritePaths=-/run/lock/lvm
+# DevicePolicy is left open because lvs reads the volume group data from the block devices.
+CapabilityBoundingSet=CAP_SYS_ADMIN
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=disconnected
+PrivateNetwork=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+MemoryMax=128M
+TasksMax=16
