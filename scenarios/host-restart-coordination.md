@@ -225,7 +225,7 @@ depends on devbox being up, same as before devbox2 existed.
 4. Reboot pve1.
 5. Post-flight:
    ```
-   ssh root@pve1 'qm list'                 # 300 running; 112 will NOT be
+   ssh root@pve1 'qm list'                 # 300 and 112 running
    kubectl uncordon talos-4h8-zy6
    kubectl get nodes                       # 8 Ready
    kubectl -n longhorn-system get volumes.longhorn.io   # back to healthy
@@ -240,15 +240,15 @@ depends on devbox being up, same as before devbox2 existed.
    only re-enables scheduling on `talos-4h8-zy6`; it does not move anything
    back that the drain relocated elsewhere.
 
-   **devbox2 (112) does not autostart**, for the same reason devbox does not
-   on pve5 (below): its cloud-init drive is on the NFS datastore. Seen on the
+   **devbox2 (112) should start by itself**, as it did on the 2026-11-22 boot.
+   Before its cloud-init drive moved to `local-lvm` it did not, for the same
+   reason as devbox on pve5 (below). Seen on the
    2026-10-02 boot of pve1 — `pve-guests` logged `disk image
    '/mnt/pve/truenas-vmdisks/images/112/vm-112-cloudinit.qcow2' already exists`
-   and moved on. Start it by hand:
+   and moved on. If that returns, start it by hand:
    ```
    ssh root@pve1 'qm start 112'
    ```
-   The fix is merged in Terraform and not yet applied.
 
 ## pve2
 

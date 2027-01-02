@@ -507,9 +507,9 @@ variable "devbox2_cores" {
 }
 
 variable "devbox2_memory" {
-  description = "Dedicated memory (MiB) for the lifeboat VM. Deliberately small: this takes pve1 to 25G committed of 28.2G, leaving 3.2G for the hypervisor. Enough for a shell, the admin toolchain and one agent session — not a second daily driver."
+  description = "Dedicated memory (MiB) for the lifeboat VM. Deliberately small: this takes pve1 to 25G committed of 28.2G (talos-worker-01 has the other 22G), leaving 3.2G for the hypervisor, so 4G is too tight. Enough for a shell, the admin toolchain, the T3 server and one agent session — not a second daily driver."
   type        = number
-  default     = 2048
+  default     = 3072
 }
 
 variable "devbox2_disk_size" {
@@ -555,7 +555,7 @@ variable "devbox2_snippet_datastore" {
 }
 
 variable "devbox2_cloudinit_datastore" {
-  description = "Datastore for the generated cloud-init drive, local for the same reason as dev_vm_cloudinit_datastore — the drive is recreated on every start and that recreate races an NFS mount at boot. Untested here rather than observed: pve1 has not booted since 2026-06-08, which predates this VM, so the failure has never had the chance to fire. Fixed pre-emptively because a lifeboat VM that does not come back when its own host reboots is not doing its job."
+  description = "Datastore for the generated cloud-init drive, local for the same reason as dev_vm_cloudinit_datastore — the drive is recreated on every start and that recreate races an NFS mount at boot. On NFS it failed on the 2026-10-02 boot of pve1; on local storage the VM came back by itself on the 2026-11-22 boot."
   type        = string
   default     = "local-lvm"
 }

@@ -154,7 +154,8 @@ export ANN=$PWD/scenarios/files/arp-announce.py   # from the repo root; later st
    ```
 5. **pve1 has room and is cool.** Both hosts healthy and quorate, pve1 at least
    2 GiB available, and pve1's CPU below **85 °C** (both series, every sample, for
-   a minute). On 2026-11-11 pve1 read 82-86 °C at load 1.4, which is **not** a go.
+   a minute). If devbox2 runs at 3 GiB, put it back to 2 GiB first
+   (`docs/devbox2-provisioning.md` §6.2). On 2026-11-11 pve1 read 82-86 °C at load 1.4, which is **not** a go.
    ```bash
    ssh root@pve1 'free -m | sed -n 2p; uptime'
    ssh root@pve2 'pvecm status | grep -E "Quorate|Nodes:"'
