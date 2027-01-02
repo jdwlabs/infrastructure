@@ -99,6 +99,11 @@ resource "proxmox_virtual_environment_vm" "devbox2" {
   # host it lives on reboots.
   on_boot = true
 
+  # A memory change must not restart devbox2 from inside the apply: the operator
+  # checks pve1 has room between the shutdown and the start. This protects a
+  # running VM only: applied while stopped, devbox2 is started.
+  reboot_after_update = false
+
   stop_on_destroy = true
   scsi_hardware   = "virtio-scsi-single"
   boot_order      = ["scsi0"]

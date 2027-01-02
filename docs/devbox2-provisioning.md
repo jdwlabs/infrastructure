@@ -2,7 +2,8 @@
 
 Status: **§5 step 1 applied — devbox2 is live on pve1 as VMID 112
 (192.168.1.57). The pve5 memory reclaim to 16 GiB is applied; the raise to
-20 GiB (§6.1) is run by hand after merge.** Capacity figures
+20 GiB (§6.1) and devbox2's raise to 3 GiB (§6.2) are run by hand after
+merge.** Capacity figures
 captured live 2026-09-01 via `pvesh` and `kubectl`; re-verify before acting if
 reading this more than a few weeks later.
 
@@ -89,7 +90,7 @@ enough to drive a restart and keep working in a degraded but functional state.
 | VMID | 112 | next free after devbox's 111 |
 | Host | pve1 | the only host with unallocated memory, and a different physical machine from devbox |
 | Cores | 2 | pve1 has 4 unallocated threads of 16; CPU is not scarce here |
-| Memory | 2048 MB, `balloon: 0` | takes pve1 to 25 GB allocated of 28.2 GB, leaving 3.2 GB hypervisor reserve; matches the fleet's dedicated-memory convention |
+| Memory | 3072 MB, `balloon: 0` (2048 until §6.2 is run) | takes pve1 to 26 GB allocated of 28.2 GB, leaving 2.2 GB hypervisor reserve; matches the fleet's dedicated-memory convention |
 | Disk | 32 GB on `truenas-vmdisks` | NFS-backed, not pinned to pve1's local storage |
 | Address | 192.168.1.57/24, gateway 192.168.1.254 | below the .64 DHCP pool floor, adjacent to devbox's .56 |
 | Admin user | `dev-admin`, existing SSH key | existing Remote-SSH and tailnet habits carry over unchanged |
@@ -314,14 +315,14 @@ credentials, so run that in a terminal of your own, not through an agent.
 Each CLI still needs its own sign-in on devbox2; a binary being on `PATH`
 does not mean it is authenticated.
 
-This is where the 2 GB budget below starts to bind. The same day, with the
+This is where the original 2 GB budget below started to bind. The same day, with the
 T3 server running and no agent thread open, `free -h` reported 697 MiB used,
 1.2 GiB available and **no swap**. One agent thread fits. Two, or one thread
 running a heavy build, reaches the OOM killer, and if the killer picks
 `t3code` every session on the box ends with it. The two remedies are a swap
 file (cheap, local to the guest, no Terraform change) or a larger
-`devbox2_memory`, which costs pve1 some of its 3.2 GB reserve and has to go
-through the `-target`ed apply described in §5.
+`devbox2_memory`, which costs pve1 some of its reserve. The second was chosen:
+§6.2.
 
 §6's pre-resize verification list — tailnet + `.57` reachable, `kubectl get
 nodes`, `talosctl`, and `terraform init && terraform plan` run *from
@@ -334,7 +335,7 @@ layout (`dev-vm-node.tf`, `haproxy-node.tf`, `gpu-node.tf`) with a new
 is introduced: the repository has none today, and two dev VMs do not justify
 the indirection.
 
-### Why 2 GB and not more
+### Why 2 GB at first
 
 pve1 has 5.2 GB unallocated. A larger lifeboat would require reclaiming memory
 from `talos-worker-01`, which at 22 GB and 41% memory requests genuinely has
@@ -344,7 +345,8 @@ sufficient for the stated job. A single Claude Code session is roughly 600 MB
 resident, so 2 GB covers a shell, the tooling, and one working agent session.
 It will feel cramped with several concurrent sessions; that is the accepted
 trade. The T3 Code server added since (§3, "T3 Code host") takes part of
-that headroom, which leaves room for one working session, not several.
+that headroom, which leaves room for one working session, not several. By
+January 2027 even that no longer held, hence the raise to 3 GiB in §6.2.
 
 ## 4. Design — the pve5 reclaim
 
@@ -601,6 +603,69 @@ If available memory stays under 3 GiB, swap starts filling, or an OOM kill
 appears, first shut devbox down cleanly and return it to 16 GiB: run the
 Rollback commands from devbox2. Then check `qm status 304` and `qm status 500`
 and recover whatever was killed.
+
+### 6.2 Raising devbox2 to 3 GiB
+
+On 2027-01-02 devbox2 ran short of memory with the T3 server and the provider
+CLIs running; reclaim then made its NFS disk at least ten times slower. pve1 that
+day: 28.2 GiB total, 5.1 GiB available. Over the previous 14 days it fell below
+3 GiB 21 times, for about 10 minutes each, lowest 2.1. KSM accounts for about
+4 GiB of what is available and can shrink. That leaves room for 1 GiB more, not
+for 2.
+
+**Start threshold: 6.5 GiB available on pve1 with devbox2 stopped.** That is
+3 GiB for devbox2, about 2.5 for the usual dips, and a 1 GiB floor.
+
+**Before:** every session on devbox2 ends, so agree a quiet time, outside the
+Minecraft backup and restart windows. Run everything from devbox, and do steps
+3 to 5 in one sitting: once applied, any start of devbox2 uses 3 GiB without
+the memory check.
+
+1. Back it up. devbox2 is outside the nightly job (§3):
+   ```sh
+   ssh root@pve1 'vzdump 112 --storage truenas-backup --mode snapshot'
+   ```
+2. Plan, scoped to the VM, and read it:
+   ```sh
+   cd terraform
+   terraform plan -target=proxmox_virtual_environment_vm.devbox2 -out=tfplan
+   terraform show tfplan
+   ```
+   Expect `0 to destroy` and, on `devbox2`, only `memory.dedicated`
+   2048 -> 3072 and `reboot_after_update` -> false. An in-place `overwrite`
+   change on the cloud image is known (§5). Anything else means stop.
+3. Apply, only while devbox2 is running:
+   ```sh
+   ssh root@pve1 'qm status 112'                  # must say "status: running"
+   terraform apply tfplan
+   ssh root@pve1 'qm pending 112 | grep memory'   # cur 2048, new 3072
+   ```
+4. Shut it down, wait for `status: stopped`, and check free memory:
+   ```sh
+   ssh root@pve1 'qm shutdown 112 --timeout 180'
+   ssh root@pve1 'qm status 112'
+   ssh root@pve1 'awk "/^MemAvailable:/ {printf \"%.1f GiB\\n\", \$2/1048576}" /proc/meminfo'
+   ```
+5. At 6.5 GiB or more, `ssh root@pve1 'qm start 112'`. Below that, go back to
+   2 GiB first (`qm set 112 --memory 2048`), start it, and merge the revert
+   described under Rollback.
+
+**Afterwards:** `free -m` on devbox2 shows about 2.9 GiB, `t3code.service` is
+active, and devbox2 answers on the tailnet. If pve1 then stays under 2 GiB
+available, roll back.
+
+**Rollback:**
+
+```sh
+ssh root@pve1 'qm set 112 --memory 2048'
+ssh root@pve1 'qm shutdown 112 --timeout 180'
+ssh root@pve1 'qm status 112'                  # wait for "status: stopped"
+ssh root@pve1 'qm start 112'
+```
+
+Then merge a PR that sets the `devbox2_memory` default back to 2048, keeping
+`reboot_after_update = false`. Do not apply `devbox2` before it merges: that
+would queue 3 GiB again for the next start.
 
 ## 7. What this does not solve
 
