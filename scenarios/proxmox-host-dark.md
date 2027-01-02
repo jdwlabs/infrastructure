@@ -245,7 +245,7 @@ ssh root@<host> 'qm list'                     # every onboot guest running, bar 
 **Guests that do not autostart.** A guest whose cloud-init drive is on the NFS
 datastore fails `pve-guests` with `disk image
 '/mnt/pve/truenas-vmdisks/images/<vmid>/vm-<vmid>-cloudinit.qcow2' already
-exists` and stays stopped. On pve1 that is devbox2 (112) — seen on the
+exists` and stays stopped. On pve1 that was devbox2 (112) — seen on the
 2026-10-02 boot — and on pve5 it is devbox (111). Starting it by hand works,
 because the mount has settled by then:
 
@@ -253,10 +253,9 @@ because the mount has settled by then:
 ssh root@pve1 'qm start 112'                  # human, or ask first
 ```
 
-The Terraform fix (cloud-init drives on local storage) is merged and not yet
-applied; `112.conf` still had `ide2` on `truenas-vmdisks` on 2026-10-02. Until
-it is, expect this on every boot of either host and do not read it as a failed
-recovery.
+devbox2's cloud-init drive is on `local-lvm` by now, and VM 112 started by itself
+on the 2026-11-22 boot of pve1, so this should no longer happen there. If it does,
+do not read it as a failed recovery.
 
 Then the cluster, through the load balancer again — no `--server`, which is
 itself the test that `192.168.1.199` is serving:
