@@ -1,0 +1,11 @@
+[Unit]
+Description=Read thin-pool space every 5 minutes
+
+[Timer]
+# No Persistent=: it keeps a stamp file on disk.
+OnBootSec=1min
+OnUnitActiveSec=5min
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target
