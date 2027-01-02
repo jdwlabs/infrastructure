@@ -113,13 +113,21 @@ jobs:
             # domain never proved which agent wrote the commit anyway. Kept
             # identical to AGENT_TRAILER in tools/audit-admin-bypass.py.
             missing=""
-            if ! printf '%s' "${b64msg}" | base64 -d | grep -iqP '^Co-Authored-By:[ \t]*\S.*<[^<>@\s]+@[^<>@\s]+>\s*$'; then
+            # Decode before matching: grep -q stops at the first hit, and under
+            # pipefail a decoder that is still writing then fails the pipeline,
+            # so a present trailer is read as missing. A failed decode must
+            # stop the check rather than look like a missing trailer.
+            if ! msg=$(printf '%s' "${b64msg}" | base64 -d); then
+              echo "::error::Cannot decode the message of commit ${sha:0:9} — refusing to report a pass."
+              exit 1
+            fi
+            if ! grep -iqP '^Co-Authored-By:[ \t]*\S.*<[^<>@\s]+@[^<>@\s]+>\s*$' <<<"${msg}"; then
               missing="Co-Authored-By"
             fi
             # Tool names may follow the model id, whitespace-separated, as the
             # kernel's Assisted-by convention allows; the model id itself is
             # one token, so an empty agent or model still fails.
-            if ! printf '%s' "${b64msg}" | base64 -d | grep -iqP '^Assisted-by:[ \t]*[^:\s][^:]*:\S+([ \t]+\S+)*\s*$'; then
+            if ! grep -iqP '^Assisted-by:[ \t]*[^:\s][^:]*:\S+([ \t]+\S+)*\s*$' <<<"${msg}"; then
               missing="${missing:+${missing} or }Assisted-by"
             fi
             if [ -z "${missing}" ]; then
@@ -141,11 +149,20 @@ jobs:
             # are also signed and committed as web-flow, but the agent wrote
             # their message and could have written the trailers, so a web-flow
             # commit authored by the agent identity is not exempt.
-            committer_login=$(printf '%s' "${b64committer_login}" | base64 -d)
+            if ! committer_login=$(printf '%s' "${b64committer_login}" | base64 -d); then
+              echo "::error::Cannot decode the committer login of commit ${sha:0:9} — refusing to report a pass."
+              exit 1
+            fi
             if [ "${verified}" = "true" ] && [ "${committer_login}" = "web-flow" ]; then
               author_is_agent=false
               for b64field in "${b64author_login}" "${b64author_name}" "${b64author_email}"; do
-                if printf '%s' "${b64field}" | base64 -d | grep -qiE "${agent_pattern}"; then
+                if ! field=$(printf '%s' "${b64field}" | base64 -d); then
+                  echo "::error::Cannot decode an author field of commit ${sha:0:9} — refusing to report a pass."
+                  exit 1
+                fi
+                # Same pipefail trap as the trailer scan: a match must not
+                # depend on whether the decoder has finished writing.
+                if grep -qiE "${agent_pattern}" <<<"${field}"; then
                   author_is_agent=true
                   break
                 fi
@@ -164,8 +181,11 @@ jobs:
             for b64field in "${b64committer_login}" "${b64author_login}" \
                             "${b64author_name}" "${b64author_email}" \
                             "${b64committer_name}" "${b64committer_email}"; do
-              field=$(printf '%s' "${b64field}" | base64 -d)
-              if printf '%s' "${field}" | grep -qiE "${agent_pattern}"; then
+              if ! field=$(printf '%s' "${b64field}" | base64 -d); then
+                echo "::error::Cannot decode an identity field of commit ${sha:0:9} — refusing to report a pass."
+                exit 1
+              fi
+              if grep -qiE "${agent_pattern}" <<<"${field}"; then
                 unattributed_sha="${sha}"
                 unattributed_missing="${missing}"
                 break
