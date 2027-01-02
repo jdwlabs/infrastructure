@@ -90,7 +90,7 @@ enough to drive a restart and keep working in a degraded but functional state.
 | VMID | 112 | next free after devbox's 111 |
 | Host | pve1 | the only host with unallocated memory, and a different physical machine from devbox |
 | Cores | 2 | pve1 has 4 unallocated threads of 16; CPU is not scarce here |
-| Memory | 3072 MB, `balloon: 0` (2048 until §6.2 is run) | takes pve1 to 26 GB allocated of 28.2 GB, leaving 2.2 GB hypervisor reserve; matches the fleet's dedicated-memory convention |
+| Memory | 3072 MB, `balloon: 0` (2048 until §6.2 is run) | takes pve1 to 25 GB allocated of 28.2 GB (talos-worker-01 has 22), leaving 3.2 GB hypervisor reserve; matches the fleet's dedicated-memory convention |
 | Disk | 32 GB on `truenas-vmdisks` | NFS-backed, not pinned to pve1's local storage |
 | Address | 192.168.1.57/24, gateway 192.168.1.254 | below the .64 DHCP pool floor, adjacent to devbox's .56 |
 | Admin user | `dev-admin`, existing SSH key | existing Remote-SSH and tailnet habits carry over unchanged |
@@ -170,7 +170,7 @@ SSH in once cloud-init completes (`ssh dev-admin@192.168.1.57`), then:
    talosctl (`home/run_once_49-install-dev-tools.sh.tmpl` in the dotfiles
    repo) — there's no way to opt into the bundle's kubectl/talosctl without
    also taking Docker and Node, and doing that would be exactly the
-   memory-budget mistake "Why 2 GB and not more" (below) argues against.
+   memory-budget mistake "Why 2 GB at first" (below) argues against.
    kubectl and talosctl are installed directly instead, outside that bundle.
 
 3. Install kubectl and talosctl directly — the fleet's pinned versions, just
@@ -607,21 +607,38 @@ and recover whatever was killed.
 ### 6.2 Raising devbox2 to 3 GiB
 
 On 2027-01-02 devbox2 ran short of memory with the T3 server and the provider
-CLIs running; reclaim then made its NFS disk at least ten times slower. pve1 that
-day: 28.2 GiB total, 5.1 GiB available. Over the previous 14 days it fell below
-3 GiB 21 times, for about 10 minutes each, lowest 2.1. KSM accounts for about
-4 GiB of what is available and can shrink. That leaves room for 1 GiB more, not
-for 2.
+CLIs running; reclaim then made its NFS disk at least ten times slower.
 
-**Start threshold: 6.5 GiB available on pve1 with devbox2 stopped.** That is
-3 GiB for devbox2, about 2.5 for the usual dips, and a 1 GiB floor.
+pve1 that day: 28.2 GiB total; guests devbox2 2 GiB and talos-worker-01 (VM 300)
+22. Available 5.0 GiB, median of the last 14 days 4.6, lowest 2.1. It fell below
+3 GiB 21 times, for about 10 minutes each. KSM was saving about 3.7 GiB. 8 GiB
+of swap unused, no OOM kills. Stopping devbox2 frees about 2.0 GiB.
 
-**Before:** every session on devbox2 ends, so agree a quiet time, outside the
-Minecraft backup and restart windows. Run everything from devbox, and do steps
-3 to 5 in one sitting: once applied, any start of devbox2 uses 3 GiB without
-the memory check.
+**Start threshold: 7.0 GiB available on pve1 with devbox2 stopped.** That is
+3 GiB for devbox2, 3.0 for the fall from that day's reading to the 14-day low,
+and a 1 GiB floor. **KSM shrinking further than it did in those 14 days is not
+covered**: there is no room to budget for it, which is why the rollback triggers
+below are strict. 4 GiB for devbox2 would leave no floor at all.
 
-1. Back it up. devbox2 is outside the nightly job (§3):
+**haproxy-2 is not included.** It is planned for pve1 with 1 GiB
+(`scenarios/haproxy-keepalived-cutover.md`). With both, the 14-day low would
+have been about 0.1 GiB. Put devbox2 back to 2 GiB before creating haproxy-2, or
+give pve1 room another way.
+
+**Before:** every session on devbox2 ends, so agree a quiet time. Avoid the
+Minecraft jobs on VM 300: backup 04:00, census 05:40, restart 16:40 UTC
+(`kubectl get cronjobs -n jdwillmsen-prd` lists them). Run everything from
+devbox, and do steps 3 to 6 in one sitting: once applied, any start of devbox2
+uses 3 GiB without the memory check. `terraform version` must satisfy `required_version` in
+`terraform/providers.tf`.
+
+1. With devbox2 still running, check that the threshold can be met. Below
+   5.0 GiB, wait for a better moment; it was at or above that for about a third
+   of the 14 days:
+   ```sh
+   ssh root@pve1 'awk "/^MemAvailable:/ {printf \"%.1f GiB\\n\", \$2/1048576}" /proc/meminfo'
+   ```
+   Then back devbox2 up, because it is outside the nightly job (§3):
    ```sh
    ssh root@pve1 'vzdump 112 --storage truenas-backup --mode snapshot'
    ```
@@ -631,28 +648,42 @@ the memory check.
    terraform plan -target=proxmox_virtual_environment_vm.devbox2 -out=tfplan
    terraform show tfplan
    ```
-   Expect `0 to destroy` and, on `devbox2`, only `memory.dedicated`
-   2048 -> 3072 and `reboot_after_update` -> false. An in-place `overwrite`
-   change on the cloud image is known (§5). Anything else means stop.
+   Expect `0 to add, 1 to change, 0 to destroy`, as planned on 2027-01-02: on
+   `devbox2`, only `memory.dedicated` 2048 -> 3072 and `reboot_after_update`
+   true -> false. Anything else means stop.
 3. Apply, only while devbox2 is running:
    ```sh
    ssh root@pve1 'qm status 112'                  # must say "status: running"
    terraform apply tfplan
    ssh root@pve1 'qm pending 112 | grep memory'   # cur 2048, new 3072
    ```
-4. Shut it down, wait for `status: stopped`, and check free memory:
+4. Shut it down, and wait for `status: stopped`:
    ```sh
    ssh root@pve1 'qm shutdown 112 --timeout 180'
    ssh root@pve1 'qm status 112'
-   ssh root@pve1 'awk "/^MemAvailable:/ {printf \"%.1f GiB\\n\", \$2/1048576}" /proc/meminfo'
    ```
-5. At 6.5 GiB or more, `ssh root@pve1 'qm start 112'`. Below that, go back to
-   2 GiB first (`qm set 112 --memory 2048`), start it, and merge the revert
-   described under Rollback.
+   If the shutdown times out, the guest is hung. `qm stop 112` powers it off;
+   that is unclean, so use it only when a second shutdown also fails. Do not go
+   on until the status is `stopped`.
+5. Repeat the memory check from step 1.
+6. At 7.0 GiB or more, start it:
+   ```sh
+   ssh root@pve1 'qm start 112'
+   ```
+   Below 7.0 GiB, start at the old size, then merge the revert described under
+   Rollback:
+   ```sh
+   ssh root@pve1 'qm set 112 --memory 2048'
+   ssh root@pve1 'qm start 112'
+   ```
 
 **Afterwards:** `free -m` on devbox2 shows about 2.9 GiB, `t3code.service` is
-active, and devbox2 answers on the tailnet. If pve1 then stays under 2 GiB
-available, roll back.
+active, and devbox2 answers on the tailnet.
+
+**Roll back if**, on pve1, available memory drops below 1 GiB even once, stays
+below 2 GiB for 30 minutes, swap starts filling (`free -m`), or
+`dmesg | grep -i "out of memory"` shows a kill. The likeliest victim is the
+largest guest, talos-worker-01: for Kubernetes that is a power loss of the node.
 
 **Rollback:**
 
@@ -660,6 +691,11 @@ available, roll back.
 ssh root@pve1 'qm set 112 --memory 2048'
 ssh root@pve1 'qm shutdown 112 --timeout 180'
 ssh root@pve1 'qm status 112'                  # wait for "status: stopped"
+```
+
+If the shutdown times out, handle it as in step 4. Only once it is stopped:
+
+```sh
 ssh root@pve1 'qm start 112'
 ```
 

@@ -507,7 +507,7 @@ variable "devbox2_cores" {
 }
 
 variable "devbox2_memory" {
-  description = "Dedicated memory (MiB) for the lifeboat VM. Deliberately small: this takes pve1 to 26G committed of 28.2G, leaving 2.2G for the hypervisor, so 4G is not an option. Enough for a shell, the admin toolchain, the T3 server and one agent session — not a second daily driver."
+  description = "Dedicated memory (MiB) for the lifeboat VM. Deliberately small: this takes pve1 to 25G committed of 28.2G (talos-worker-01 has the other 22G), leaving 3.2G for the hypervisor, so 4G is too tight. Enough for a shell, the admin toolchain, the T3 server and one agent session — not a second daily driver."
   type        = number
   default     = 3072
 }
