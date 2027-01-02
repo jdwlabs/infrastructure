@@ -80,9 +80,8 @@ resource "proxmox_virtual_environment_vm" "devbox2" {
   initialization {
     # Local, not the NFS pool the root disk uses — same reasoning as the dev VM:
     # this drive is recreated on every start and that recreate races an NFS
-    # mount at boot. Not yet observed on pve1, which has not booted since before
-    # this VM existed; fixed pre-emptively because a lifeboat that does not
-    # return when its own host reboots is not a lifeboat.
+    # mount at boot. On NFS it failed on the 2026-10-02 boot of pve1; on local
+    # storage the VM came back by itself on the 2026-11-22 boot.
     datastore_id = var.devbox2_cloudinit_datastore
 
     ip_config {

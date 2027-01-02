@@ -555,7 +555,7 @@ variable "devbox2_snippet_datastore" {
 }
 
 variable "devbox2_cloudinit_datastore" {
-  description = "Datastore for the generated cloud-init drive, local for the same reason as dev_vm_cloudinit_datastore — the drive is recreated on every start and that recreate races an NFS mount at boot. Untested here rather than observed: pve1 has not booted since 2026-06-08, which predates this VM, so the failure has never had the chance to fire. Fixed pre-emptively because a lifeboat VM that does not come back when its own host reboots is not doing its job."
+  description = "Datastore for the generated cloud-init drive, local for the same reason as dev_vm_cloudinit_datastore — the drive is recreated on every start and that recreate races an NFS mount at boot. On NFS it failed on the 2026-10-02 boot of pve1; on local storage the VM came back by itself on the 2026-11-22 boot."
   type        = string
   default     = "local-lvm"
 }

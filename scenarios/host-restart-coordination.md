@@ -225,7 +225,7 @@ depends on devbox being up, same as before devbox2 existed.
 4. Reboot pve1.
 5. Post-flight:
    ```
-   ssh root@pve1 'qm list'                 # 300 running; 112 will NOT be
+   ssh root@pve1 'qm list'                 # 300 and 112 running
    kubectl uncordon talos-4h8-zy6
    kubectl get nodes                       # 8 Ready
    kubectl -n longhorn-system get volumes.longhorn.io   # back to healthy

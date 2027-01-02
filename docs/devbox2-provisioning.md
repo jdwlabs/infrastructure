@@ -438,11 +438,9 @@ it from, not after.
    terraform apply tfplan
    ```
    `3 to add, 0 to change, 0 to destroy` was the plan at apply time, and three
-   creates and nothing else was the acceptance criterion. Re-running that same
-   targeted plan today shows `0 to add, 1 to change, 0 to destroy` instead —
-   the in-place `overwrite` true -> false on `devbox2_cloud_image` that the
-   `lifecycle` guards introduce. That is the expected result now, not a
-   regression.
+   creates and nothing else was the acceptance criterion. Until §6.2 is run, a
+   plan for the VM shows `0 to add, 1 to change, 0 to destroy`: devbox2's raise
+   to 3 GiB. Do not apply it outside §6.2, which checks pve1's memory first.
 2. Bootstrap devbox2 (post-boot sequence above) and run §6's pre-resize
    verification, ending with `terraform init && terraform plan` executed
    *from devbox2*. Stop here if any of it doesn't come back clean — nothing
@@ -662,8 +660,8 @@ uses 3 GiB without the memory check. `terraform version` must satisfy `required_
    ssh root@pve1 'qm shutdown 112 --timeout 180'
    ssh root@pve1 'qm status 112'
    ```
-   If the shutdown times out, the guest is hung. `qm stop 112` powers it off;
-   that is unclean, so use it only when a second shutdown also fails. Do not go
+   If the shutdown times out, the guest is hung. `ssh root@pve1 'qm stop 112'`
+   powers it off; that is unclean, so use it only when a second shutdown also fails. Do not go
    on until the status is `stopped`.
 5. Repeat the memory check from step 1.
 6. At 7.0 GiB or more, start it:
@@ -678,7 +676,10 @@ uses 3 GiB without the memory check. `terraform version` must satisfy `required_
    ```
 
 **Afterwards:** `free -m` on devbox2 shows about 2.9 GiB, `t3code.service` is
-active, and devbox2 answers on the tailnet.
+active, and devbox2 answers on the tailnet. Repeat the memory check from step 1
+once an hour for the first day, and after the next larger rollout; Prometheus
+has the lows in between
+(`min_over_time(node_memory_MemAvailable_bytes{instance="192.168.1.200:9100"}[1d])`).
 
 **Roll back if**, on pve1, available memory drops below 1 GiB even once, stays
 below 2 GiB for 30 minutes, swap starts filling (`free -m`), or
@@ -697,7 +698,12 @@ If the shutdown times out, handle it as in step 4. Only once it is stopped:
 
 ```sh
 ssh root@pve1 'qm start 112'
+ssh root@pve1 'qm status 300'                  # must say "status: running"
+kubectl get nodes                              # 8 Ready
 ```
+
+If VM 300 was killed, start it once devbox2 is back at 2 GiB
+(`ssh root@pve1 'qm start 300'`).
 
 Then merge a PR that sets the `devbox2_memory` default back to 2048, keeping
 `reboot_after_update = false`. Do not apply `devbox2` before it merges: that
